@@ -178,16 +178,14 @@ def _unignored(root, paths):
 def _shared_listing(root):
     """The host's listing of the session workspace, or None where it has none.
 
-    The host answers only for its own workspace root, and a host older than
-    `vis.workspace_files` has no listing at all.
+    The host answers only for its own workspace root.
     """
-    listing = getattr(vis, "workspace_files", None)
-    if listing is None or not process.is_hosted():
+    if not process.is_hosted():
         return None
     try:
-        if Path(vis.workspace_root()) != root:
+        if Path(vis.ctx.workspace.root()) != root:
             return None
-        files = listing()
+        files = vis.ctx.workspace.files()
     except Exception:
         return None
     return None if files is None else [os.fspath(path) for path in files]

@@ -55,7 +55,7 @@ def test_run_applies_one_calls_environment():
 
 def test_run_gives_a_child_the_variables_of_an_op_hook(monkeypatch):
     added = {"VIS_LANG_HOOK": "from-hook"}
-    monkeypatch.setattr(vis, "call_env", lambda: added, raising=False)
+    monkeypatch.setattr(vis.ctx.env, "call", lambda: added)
     done = process.run(
         [sys.executable, "-c", "import os; print(os.environ.get('VIS_LANG_HOOK'))"]
     )
@@ -63,9 +63,7 @@ def test_run_gives_a_child_the_variables_of_an_op_hook(monkeypatch):
 
 
 def test_the_callers_own_variables_win_over_an_op_hook(monkeypatch):
-    monkeypatch.setattr(
-        vis, "call_env", lambda: {"VIS_LANG_PROBE": "hook"}, raising=False
-    )
+    monkeypatch.setattr(vis.ctx.env, "call", lambda: {"VIS_LANG_PROBE": "hook"})
     done = process.run(
         [sys.executable, "-c", "import os; print(os.environ['VIS_LANG_PROBE'])"],
         env={"VIS_LANG_PROBE": "tool"},
@@ -101,7 +99,7 @@ def test_vis_python_runs_the_vis_that_the_host_names(tmp_path, monkeypatch):
         launcher=("/var/task/vis", "-Duser.home=/tmp"),
         shared_packages=tmp_path / "packages",
     )
-    monkeypatch.setattr(vis, "python_runtime", lambda: named, raising=False)
+    monkeypatch.setattr(vis.python, "runtime", lambda: named)
     monkeypatch.setenv("PATH", str(tmp_path))
     found = process.vis_python()
     assert found.shared_packages == tmp_path / "packages"
@@ -115,13 +113,12 @@ def test_vis_python_runs_the_vis_that_the_host_names(tmp_path, monkeypatch):
     ]
 
 
-def test_vis_python_finds_vis_on_path_with_an_older_host(tmp_path, monkeypatch):
-    # vis#479: a Vis host older than `vis.python_runtime` keeps the PATH rule.
+def test_vis_python_finds_vis_on_path_outside_a_vis_process(tmp_path, monkeypatch):
+    # vis#479: outside a Vis process, `vis.python.runtime` keeps the PATH rule.
     agent = tmp_path / "bin" / "vis-agent"
     agent.parent.mkdir()
     agent.write_text("#!/bin/sh\n")
     agent.chmod(0o755)
-    monkeypatch.delattr(vis, "python_runtime", raising=False)
     monkeypatch.setenv("PATH", str(agent.parent))
     monkeypatch.delenv("VIS_PYTHON_PACKAGES", raising=False)
     monkeypatch.setenv("VIS_HOME", str(tmp_path / "home"))
@@ -169,33 +166,33 @@ def test_run_cancels_a_shell_future_on_timeout(monkeypatch):
 
 def test_inside_vis_every_child_goes_through_the_jail(monkeypatch):
     """`vis.outside` exists only where there is no Vis host to confine anything."""
-    assert process.shell_call() is vis.shell
+    assert process.shell_call() is vis.shells.start
     monkeypatch.delattr(vis, "outside")
-    assert process.shell_call() is vis.jailed_shell
+    assert process.shell_call() is vis.shells.start_jailed
 
 
 def _recorded(monkeypatch):
     """The options every child of this test is started with."""
     seen = []
-    started = vis.shell
+    started = vis.shells.start
 
     def recording(command, *, allow_read_write, **options):
         seen.append(allow_read_write)
         return started(command, **options)
 
     monkeypatch.delattr(vis, "outside")
-    monkeypatch.setattr(vis, "jailed_shell", recording)
+    monkeypatch.setattr(vis.shells, "start_jailed", recording)
     return seen
 
 
 def test_a_local_run_uses_only_public_start_options(monkeypatch):
-    started = vis.shell
+    started = vis.shells.start
 
     def strict(command, *, cwd=None, id=None, env=None, stdin=None):
         assert isinstance(command, str)
         return started(command, cwd=cwd, id=id, env=env, stdin=stdin)
 
-    monkeypatch.setattr(vis, "shell", strict)
+    monkeypatch.setattr(vis.shells, "start", strict)
     assert process.run([sys.executable, "-c", "print('hi')"], timeout_s=5).out == "hi\n"
 
 

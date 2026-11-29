@@ -223,7 +223,7 @@ def test_the_hooks_cover_py3(guard):
 
 def test_the_interface_registers_no_syntax_tools(monkeypatch):
     registered = []
-    monkeypatch.setattr(vis, "register_extension", registered.append)
+    monkeypatch.setattr(vis.extension, "register", registered.append)
     runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
     assert len(registered) == 1
     assert not registered[0].symbols
@@ -331,9 +331,10 @@ def test_background_threads_never_call_the_host(
     background, parser, tmp_path, monkeypatch
 ):
     logged = []
-    monkeypatch.setattr(
-        vis, "log", lambda level, text: logged.append(threading.get_ident())
-    )
+    for level in ("info", "warn"):
+        monkeypatch.setattr(
+            vis.log, level, lambda text: logged.append(threading.get_ident())
+        )
     # A process runs through the host door, which refuses other threads.
     run, ran = process.run, set()
 
@@ -425,7 +426,7 @@ def test_the_next_block_waits_for_the_check_in_flight(tmp_path):
 
 def test_a_slow_call_logs_where_its_time_went(tmp_path, monkeypatch):
     logged = []
-    monkeypatch.setattr(vis, "log", lambda level, text: logged.append((level, text)))
+    monkeypatch.setattr(vis.log, "info", logged.append)
     parser = SlowParser()
     guard = SyntaxGuard(
         "lisp",
@@ -441,9 +442,8 @@ def test_a_slow_call_logs_where_its_time_went(tmp_path, monkeypatch):
     guard.after_edit(block())
     threading.Timer(0.3, parser.go.set).start()
     guard.before_block(block())
-    lines = [text for level, text in logged if level == "info"]
-    check = next(line for line in lines if "check of 1 files:" in line)
-    before = next(line for line in lines if "before py3:" in line)
+    check = next(line for line in logged if "check of 1 files:" in line)
+    before = next(line for line in logged if "before py3:" in line)
     assert check.startswith("lisp syntax guard, check of 1 files: total=")
     waits = dict(part.split("=") for part in before.split(": ", 1)[1].split())
     assert set(waits) >= {"total", "cpu", "check", "gil"}
@@ -466,7 +466,7 @@ class BusyParser(Parser):
 def test_the_check_line_counts_only_the_check(tmp_path, monkeypatch):
     # The line timed the check until the next guard call took its report, on that thread.
     logged = []
-    monkeypatch.setattr(vis, "log", lambda level, text: logged.append(text))
+    monkeypatch.setattr(vis.log, "info", logged.append)
     guard = SyntaxGuard(
         "lisp",
         (".lisp",),

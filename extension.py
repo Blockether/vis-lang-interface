@@ -2,10 +2,10 @@
 
 import blockether.vis.extension as vis
 
-vis.register_extension(
+vis.extension.register(
     vis.Extension(
         name="vis-lang-interface",
         description="The shared contract for Vis language extensions.",
-        version="4.3.2",
+        version="4.3.3",
     )
 )

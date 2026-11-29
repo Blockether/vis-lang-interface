@@ -76,7 +76,7 @@ PROMPT = prompt.routing(
     tools=PythonTools,
 )
 
-vis.register_extension(vis.Extension(..., alias="py", prompt=PROMPT))
+vis.extension.register(vis.Extension(..., alias="py", prompt=PROMPT))
 ```
 
 With `tools`, each verb gets one line with its real signature, such as
@@ -103,7 +103,7 @@ def _check_syntax(sources, root):
 
 guard = SyntaxGuard("clojure", (".clj", ".cljs", ".cljc", ".edn"), _check_syntax)
 
-vis.register_extension(vis.Extension(..., op_hooks=guard.op_hooks(), ctx=guard.ctx))
+vis.extension.register(vis.Extension(..., op_hooks=guard.op_hooks(), ctx=guard.ctx))
 ```
 
 - After a Python block, the guard can repair changed files before checking them again.
@@ -117,7 +117,7 @@ vis.register_extension(vis.Extension(..., op_hooks=guard.op_hooks(), ctx=guard.c
 - The guard watches tracked and untracked workspace files, but skips ignored files.
   If Git cannot list files, it walks the workspace and skips hidden and build directories.
   Between listings, file and directory stat calls find changes without a process.
-- Inside Vis, the guard uses the host's shared `vis.workspace_files()` listing when the host has it.
+- Inside Vis, the guard uses the host's shared `vis.ctx.workspace.files()` listing.
   The first `ctx` call starts the listing, so the first block does not wait for it.
   After a block, the check and its repairs run in the background. The next guard call waits for them,
   so `ctx` always reports a finished check. Pass `background=False` to check before the hook returns.
@@ -136,7 +136,7 @@ Keep language parsing and repair algorithms in the language extension, not this 
 
 ## Everything a language tool starts runs in the jail
 
-`process.run` and `runtime.start` spawn through `vis.jailed_shell`, so whatever confinement the
+`process.run` and `runtime.start` spawn through `vis.shells.start_jailed`, so whatever confinement the
 person running Vis turned on covers the toolchain as much as the model's own shell. A jailed
 toolchain still reaches the package indexes it needs: Maven, Clojars and PyPI answer through the
 egress proxy.
@@ -158,7 +158,7 @@ live.stop()
 
 ## Variables from an op hook
 
-A `before` op hook can add variables to one tool call with `vis.with_env`. `process.call_env()`
+A `before` op hook can add variables to one tool call with `vis.hook.env`. `process.call_env()`
 gives them as `{name: value}`, where None unsets a name. `process.run` gives them to its child,
 because that child ends inside the call. The tool's own `env` wins over them.
 
@@ -193,9 +193,9 @@ if found.is_available:
 packages = found.shared_packages
 ```
 
-`python()` and `uv()` raise `ToolMissing` when the process has no Vis. On a Vis host without
-`vis.python_runtime`, the launcher is `vis-agent` on `PATH`, and the shared packages follow
-`VIS_PYTHON_PACKAGES`, then `VIS_HOME`, then `~/.vis`.
+`python()` and `uv()` raise `ToolMissing` when the process has no Vis. Outside a Vis process,
+the launcher is `vis-agent` on `PATH`, and the shared packages follow `VIS_PYTHON_PACKAGES`,
+then `VIS_HOME`, then `~/.vis`.
 
 ## The extensions that use it
 

@@ -6,7 +6,7 @@ the same shape of protocol with their runtime: one JSON request per line in, one
 JSON answer per line out.
 
 Those two lines cannot be the child's own stdin and stdout any more. Everything
-a language extension starts goes through `vis.jailed_shell`. A shell child runs
+a language extension starts goes through `vis.shells.start_jailed`. A shell child runs
 under a pty that merges stdout with stderr and normalizes what passes through. A
 framed protocol does not survive that.
 

@@ -72,7 +72,7 @@ class SyntaxGuard:
         most_files: Most changed files one operation parses again. The rest
             wait for the next operation.
         workspace_root: Function returning the session's working copy;
-            `vis.workspace_root` by default.
+            `vis.ctx.workspace.root` by default.
         state: Mapping that keeps the report between calls; `vis.state` by
             default.
         background: Whether listings and post-block checks run in background
@@ -99,7 +99,7 @@ class SyntaxGuard:
         self.most_files = max(1, int(most_files))
         self._check = check
         self._repair = repair
-        self._workspace_root = workspace_root or vis.workspace_root
+        self._workspace_root = workspace_root or vis.ctx.workspace.root
         self._state = vis.state if state is None else state
         self._trees = {}
         self._lock = threading.Lock()
@@ -200,13 +200,13 @@ class SyntaxGuard:
     def _context_root(self, env):
         """The workspace root of a `ctx` call.
 
-        Vis puts the value of `vis.workspace_root()` in `env` as `session_root`, so
+        Vis puts the value of `vis.ctx.workspace.root()` in `env` as `session_root`, so
         the default guard reads it there and saves one host call. Without that key,
         or with its own `workspace_root`, the guard still asks that function.
         """
         env = env if isinstance(env, Mapping) else {}
         given = env.get("session_root")
-        if given and self._workspace_root is vis.workspace_root:
+        if given and self._workspace_root is vis.ctx.workspace.root:
             return Path(given)
         return Path(self._workspace_root())
 
@@ -484,7 +484,7 @@ class SyntaxGuard:
         if line is None or getattr(self._local, "logs", None) is not None:
             return
         try:
-            vis.log("info", f"{self.language} syntax guard, {where}: {line}")
+            vis.log.info(f"{self.language} syntax guard, {where}: {line}")
         except Exception:
             pass
 
@@ -494,7 +494,7 @@ class SyntaxGuard:
             logs.append((where, error))
             return
         try:
-            vis.log("warn", f"{self.language} syntax guard, {where}: {error}")
+            vis.log.warn(f"{self.language} syntax guard, {where}: {error}")
         except Exception:
             pass
 

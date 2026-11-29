@@ -1,6 +1,6 @@
 """Running a language toolchain as a child process.
 
-Everything a language extension starts goes through `vis.jailed_shell`. So the
+Everything a language extension starts goes through `vis.shells.start_jailed`. So the
 confinement that the person running Vis turned on covers the toolchain as much
 as the model's own shell. A jailed toolchain still reaches the package indexes
 it needs. Maven, Clojars and PyPI answer through the egress proxy.
@@ -26,7 +26,7 @@ import time
 from concurrent.futures import wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, TypedDict
 
 import blockether.vis.extension as vis
 
@@ -114,25 +114,16 @@ class VisPython:
 
 
 def vis_python():
-    """The Python of the Vis that hosts this process: `vis.python_runtime()`.
+    """The Python of the Vis that hosts this process: `vis.python.runtime()`.
 
-    A Vis host older than `vis.python_runtime` names no location. There, the
-    launcher is `vis-agent` on PATH, and the shared packages follow
-    `VIS_PYTHON_PACKAGES`, then `VIS_HOME`, then `~/.vis`.
+    Outside a Vis process, the launcher is `vis-agent` on PATH, and the shared
+    packages follow `VIS_PYTHON_PACKAGES`, then `VIS_HOME`, then `~/.vis`.
 
     Returns:
         The launcher and the shared packages. The launcher is empty without a Vis.
     """
-    read = getattr(vis, "python_runtime", None)
-    if read:
-        found = read()
-        return VisPython(tuple(found.launcher), Path(found.shared_packages))
-    agent = shutil.which("vis-agent")
-    packages = os.environ.get("VIS_PYTHON_PACKAGES", "").strip()
-    if not packages:
-        home = os.environ.get("VIS_HOME", "").strip() or os.path.join("~", ".vis")
-        packages = os.path.join(home, "python", "packages")
-    return VisPython((agent,) if agent else (), Path(packages).expanduser())
+    found = vis.python.runtime()
+    return VisPython(tuple(found.launcher), Path(found.shared_packages))
 
 
 def tool_path(program, hint=""):
@@ -167,7 +158,7 @@ def is_hosted():
 def shell_call():
     """The shell this process starts children with.
 
-    Inside Vis, that is `vis.jailed_shell` and nothing else. A refusal from it
+    Inside Vis, that is `vis.shells.start_jailed` and nothing else. A refusal from it
     is the jail saying no. Retrying the same command without confinement would
     be exactly the escape that the jail exists to prevent.
 
@@ -178,31 +169,28 @@ def shell_call():
     Returns:
         The callable that starts or attaches to a shell.
     """
-    return vis.jailed_shell if is_hosted() else vis.shell
+    return vis.shells.start_jailed if is_hosted() else vis.shells.start
 
 
 def attach_shell(shell_id):
     """Get the live shell without starting a child under this id."""
-    return shell_call()(op="attach", id=shell_id)
+    return vis.shells.attach(shell_id, is_jailed=is_hosted())
 
 
 def call_env():
-    """Variables that a `before` op hook added to this tool call with `vis.with_env`.
+    """Variables that a `before` op hook added to this tool call with `vis.hook.env`.
 
     A name mapped to None is unset for the child. `run` gives these to its child,
     which ends inside the call. A child that outlives the call, such as a REPL,
     gets them only when its caller passes them to `spawn`: a shared runtime must
-    not keep one call's variables for every later call. A Vis host older than
-    `vis.call_env` cannot run such a hook, so no hook added any variables there.
+    not keep one call's variables for every later call.
 
     Returns:
         A new `{name: value or None}` map, empty when no hook added variables.
     """
-    read = getattr(vis, "call_env", None)
-    added = read() if read else None
     return {
         str(name): None if value is None else str(value)
-        for name, value in (added or {}).items()
+        for name, value in (vis.ctx.env.call() or {}).items()
     }
 
 
@@ -227,6 +215,12 @@ def env_fingerprint(values):
     }
 
 
+class _ShellOptions(TypedDict, total=False):
+    cwd: str
+    env: dict[str, str | None]
+    id: str
+
+
 def spawn(command, *, cwd=None, env=None, read_write=(), shell_id=None):
     """Start one shell command as a confined child and answer its live handle.
 
@@ -243,16 +237,19 @@ def spawn(command, *, cwd=None, env=None, read_write=(), shell_id=None):
     Returns:
         A shell Future with `logs` and `type`.
     """
-    options: dict[str, object] = {}
+    options: _ShellOptions = {}
     if cwd:
         options["cwd"] = str(cwd)
     if env:
         options["env"] = dict(env)
     if shell_id:
         options["id"] = str(shell_id)
-    if is_hosted() and read_write:
-        options["allow_read_write"] = [str(path) for path in read_write]
-    return shell_call()(str(command), **options)
+    start = shell_call()
+    if start is vis.shells.start_jailed and read_write:
+        return vis.shells.start_jailed(
+            str(command), allow_read_write=[str(path) for path in read_write], **options
+        )
+    return start(str(command), **options)
 
 
 class _ShellWaitExpired(TimeoutError):
@@ -334,13 +331,13 @@ def run(command, *, cwd=None, timeout_s=300, stdin=None, env=None, read_write=()
                 wait([handle], timeout=5)
             raise ToolTimeout(f"{argv[0]} did not finish within {timeout_s}s") from None
         exit_code = settled.get("exit")
-        if settled.get("status") != "exited" or exit_code is None:
+        if settled.get("status") != "exited" or not isinstance(exit_code, int):
             raise RuntimeError(f"{argv[0]} ended without an exit status")
         elapsed = int((time.monotonic() - started) * 1000)
         out, err = _read(out_file), _read(err_file)
-        if int(exit_code) == 127 and "not found" in err:
+        if exit_code == 127 and "not found" in err:
             raise ToolMissing(f"{argv[0]} is not on PATH")
-        return ToolRun(tuple(argv), int(exit_code), out, err, elapsed)
+        return ToolRun(tuple(argv), exit_code, out, err, elapsed)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
