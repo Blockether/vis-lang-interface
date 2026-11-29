@@ -6,6 +6,6 @@ vis.extension.register(
     vis.Extension(
         name="vis-lang-interface",
         description="The shared contract for Vis language extensions.",
-        version="4.3.3",
+        version="4.3.4",
     )
 )
