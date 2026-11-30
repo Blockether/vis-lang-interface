@@ -103,7 +103,7 @@ class SyntaxGuard:
         self._check = check
         self._repair = repair
         self._workspace_root = workspace_root or context.workspace_root
-        self._state = vis_state if state is None else state
+        self._state = state
         self._trees = {}
         self._lock = threading.Lock()
         self._quiet_until = 0.0
@@ -176,7 +176,7 @@ class SyntaxGuard:
                     self._prewarm(root, timing)
             with timing.wait("host"):
                 report = self._report(root)
-                repairs = self._state.get(f"{self.language}_syntax_repairs:{root}", [])
+                repairs = self._read_state(f"{self.language}_syntax_repairs:{root}", [])
         except Exception as error:
             self._log("context", error)
             return {}
@@ -465,8 +465,13 @@ class SyntaxGuard:
     def _state_key(self, root):
         return f"{self.key}:{root}"
 
+    def _read_state(self, key, default=None):
+        if self._state is None:
+            return vis_state.get(key, default)
+        return self._state.get(key, default)
+
     def _report(self, root):
-        report = self._state.get(self._state_key(root))
+        report = self._read_state(self._state_key(root))
         return dict(report) if report else {}
 
     def _store(self, root, report):
@@ -474,7 +479,7 @@ class SyntaxGuard:
         self._save(key, report)
 
     def _save(self, key, value):
-        if self._state is vis_state:
+        if self._state is None:
             if value:
                 vis_state.set(key, value)
             else:

@@ -236,7 +236,7 @@ class Runtime:
             The lines, oldest first.
         """
         try:
-            said = str(self.shell.logs(-int(lines)).get("out") or "")
+            said = str(self.shell.logs(lines=int(lines)).get("out") or "")
         except Exception:
             return []
         return [line for line in said.splitlines() if line.strip()]

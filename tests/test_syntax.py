@@ -6,6 +6,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from blockether.vis import Extension
@@ -216,7 +217,7 @@ def test_a_failing_workspace_lookup_never_breaks_an_operation(parser):
 def _hooks(guard):
     extension = Extension("guard", description="Test syntax hooks.")
     guard.register_hooks(extension)
-    return extension.to_declaration()["op_hooks"]
+    return cast(list[dict[str, Any]], extension.to_declaration()["op_hooks"])
 
 
 def test_the_hooks_cover_py3(guard):
