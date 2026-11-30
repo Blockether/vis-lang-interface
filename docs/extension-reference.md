@@ -66,6 +66,7 @@ knows and never asks whether the REPL this session started is still running — 
 that. `prompt.routing` writes that section for you:
 
 ```python
+from blockether.vis import Extension
 from vis_lang_interface import prompt
 
 PROMPT = prompt.routing(
@@ -76,7 +77,7 @@ PROMPT = prompt.routing(
     tools=PythonTools,
 )
 
-vis.extension.register(vis.Extension(..., alias="py", prompt=PROMPT))
+extension = Extension("vis-lang-python", description="Python tools.", alias="py", prompt=PROMPT)
 ```
 
 With `tools`, each verb gets one line with its real signature, such as
@@ -94,6 +95,7 @@ The callback takes `{path: text}` and the workspace root. It returns a `SyntaxRe
 diagnostics name the supplied paths. Keep the callback outside the extension's exported symbols.
 
 ```python
+from blockether.vis import Extension
 from vis_lang_interface import Diagnostic, SyntaxResult
 from vis_lang_interface.syntax import SyntaxGuard
 
@@ -101,9 +103,9 @@ def _check_syntax(sources, root):
     rows = [Diagnostic(path, line, column, "error", message) for ... in parse(sources)]
     return SyntaxResult.of("clojure", rows, files=len(sources))
 
-guard = SyntaxGuard("clojure", (".clj", ".cljs", ".cljc", ".edn"), _check_syntax)
-
-vis.extension.register(vis.Extension(..., op_hooks=guard.op_hooks(), ctx=guard.ctx))
+guard = SyntaxGuard("clojure", (".clj", ".cljs", ".cljc", ".edn"), _check_syntax, background=True)
+extension = Extension("vis-lang-clojure", description="Clojure tools.", ctx=guard.ctx)
+guard.register_hooks(extension)
 ```
 
 - After a Python block, the guard can repair changed files before checking them again.
@@ -117,7 +119,7 @@ vis.extension.register(vis.Extension(..., op_hooks=guard.op_hooks(), ctx=guard.c
 - The guard watches tracked and untracked workspace files, but skips ignored files.
   If Git cannot list files, it walks the workspace and skips hidden and build directories.
   Between listings, file and directory stat calls find changes without a process.
-- Inside Vis, the guard uses the host's shared `vis.ctx.workspace.files()` listing.
+- Inside Vis, the guard uses the host's shared `context.workspace_files()` listing.
   The first `ctx` call starts the listing, so the first block does not wait for it.
   After a block, the check and its repairs run in the background. The next guard call waits for them,
   so `ctx` always reports a finished check. Pass `background=False` to check before the hook returns.
@@ -136,7 +138,7 @@ Keep language parsing and repair algorithms in the language extension, not this 
 
 ## Everything a language tool starts runs in the jail
 
-`process.run` and `runtime.start` spawn through `vis.shells.start_jailed`, so whatever confinement the
+`process.run` and `runtime.start` spawn through `Shell(..., is_jailed=True)`, so whatever confinement the
 person running Vis turned on covers the toolchain as much as the model's own shell. A jailed
 toolchain still reaches the package indexes it needs: Maven, Clojars and PyPI answer through the
 egress proxy.
@@ -158,7 +160,7 @@ live.stop()
 
 ## Variables from an op hook
 
-A `before` op hook can add variables to one tool call with `vis.hook.env`. `process.call_env()`
+A `before` op hook can add variables to one tool call with `hooks.env`. `process.call_env()`
 gives them as `{name: value}`, where None unsets a name. `process.run` gives them to its child,
 because that child ends inside the call. The tool's own `env` wins over them.
 

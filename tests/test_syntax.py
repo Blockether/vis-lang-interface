@@ -7,8 +7,8 @@ import threading
 import time
 from pathlib import Path
 
-import blockether.vis.extension as vis
 import pytest
+from blockether.vis import Extension
 
 from vis_lang_interface import Diagnostic, SyntaxResult, process, syntax
 from vis_lang_interface.syntax import SyntaxGuard
@@ -213,20 +213,20 @@ def test_a_failing_workspace_lookup_never_breaks_an_operation(parser):
     assert guard.ctx() == {}
 
 
+def _hooks(guard):
+    extension = Extension("guard", description="Test syntax hooks.")
+    guard.register_hooks(extension)
+    return extension.to_declaration()["op_hooks"]
+
+
 def test_the_hooks_cover_py3(guard):
-    hooks = [(hook.ops, hook.phase) for hook in guard.op_hooks()]
-    assert hooks == [
-        (("py3",), "before"),
-        (("py3",), "after"),
-    ]
+    hooks = [(hook["ops"], hook["phase"]) for hook in _hooks(guard)]
+    assert hooks == [(["py3"], "before"), (["py3"], "after")]
 
 
-def test_the_interface_registers_no_syntax_tools(monkeypatch):
-    registered = []
-    monkeypatch.setattr(vis.extension, "register", registered.append)
-    runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
-    assert len(registered) == 1
-    assert not registered[0].symbols
+def test_the_interface_registers_no_syntax_tools():
+    module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
+    assert not module["extension"].to_declaration()["symbols"]
 
 
 def test_hooks_dispatch_only_to_the_parser_for_the_file_suffix(tmp_path):
@@ -243,10 +243,10 @@ def test_hooks_dispatch_only_to_the_parser_for_the_file_suffix(tmp_path):
         for language, suffixes in (("lisp", (".lisp",)), ("python", (".py", ".pyi")))
     ]
     for guard in guards:
-        guard.op_hooks()[0].fn(block())
+        _hooks(guard)[0]["fn"](block())
     written(tmp_path, "src/example.py", "after")
     for guard in guards:
-        guard.op_hooks()[1].fn(block())
+        _hooks(guard)[1]["fn"](block())
     assert calls == [{"src/example.py": "after"}]
 
 
@@ -331,9 +331,9 @@ def test_background_threads_never_call_the_host(
     background, parser, tmp_path, monkeypatch
 ):
     logged = []
-    for level in ("info", "warn"):
+    for level in ("info", "warning"):
         monkeypatch.setattr(
-            vis.log, level, lambda text: logged.append(threading.get_ident())
+            syntax._LOG, level, lambda *args: logged.append(threading.get_ident())
         )
     # A process runs through the host door, which refuses other threads.
     run, ran = process.run, set()
@@ -426,7 +426,9 @@ def test_the_next_block_waits_for_the_check_in_flight(tmp_path):
 
 def test_a_slow_call_logs_where_its_time_went(tmp_path, monkeypatch):
     logged = []
-    monkeypatch.setattr(vis.log, "info", logged.append)
+    monkeypatch.setattr(
+        syntax._LOG, "info", lambda line, *args: logged.append(line % args)
+    )
     parser = SlowParser()
     guard = SyntaxGuard(
         "lisp",
@@ -466,7 +468,9 @@ class BusyParser(Parser):
 def test_the_check_line_counts_only_the_check(tmp_path, monkeypatch):
     # The line timed the check until the next guard call took its report, on that thread.
     logged = []
-    monkeypatch.setattr(vis.log, "info", logged.append)
+    monkeypatch.setattr(
+        syntax._LOG, "info", lambda line, *args: logged.append(line % args)
+    )
     guard = SyntaxGuard(
         "lisp",
         (".lisp",),

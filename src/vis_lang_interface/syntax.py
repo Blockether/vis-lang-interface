@@ -20,6 +20,7 @@ and logs the failure. An unavailable parser never authorizes a repair.
 from __future__ import annotations
 
 import difflib
+import logging
 import os
 import tempfile
 import threading
@@ -28,13 +29,15 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
-import blockether.vis.extension as vis
+from blockether.vis import context
+from blockether.vis import state as vis_state
 
-from vis_lang_interface import process
 from vis_lang_interface.results import SyntaxResult
 from vis_lang_interface.tree import Tree as _Tree
 from vis_lang_interface.tree import listing as _listing
 from vis_lang_interface.tree import stamp_of as _stamp
+
+_LOG = logging.getLogger(__name__)
 
 # A tree is listed again at most this often; stat calls keep it current between listings.
 REFRESH_S = 300.0
@@ -72,11 +75,11 @@ class SyntaxGuard:
         most_files: Most changed files one operation parses again. The rest
             wait for the next operation.
         workspace_root: Function returning the session's working copy;
-            `vis.ctx.workspace.root` by default.
+            `context.workspace_root` by default.
         state: Mapping that keeps the report between calls; `vis.state` by
             default.
         background: Whether listings and post-block checks run in background
-            threads; by default only inside a Vis host.
+            threads; enabled by the hosted extension.
     """
 
     def __init__(
@@ -89,7 +92,7 @@ class SyntaxGuard:
         most_files=200,
         workspace_root=None,
         state=None,
-        background=None,
+        background=False,
     ):
         self.language = str(language)
         self.suffixes = tuple(str(suffix).lower() for suffix in suffixes)
@@ -99,12 +102,12 @@ class SyntaxGuard:
         self.most_files = max(1, int(most_files))
         self._check = check
         self._repair = repair
-        self._workspace_root = workspace_root or vis.ctx.workspace.root
-        self._state = vis.state if state is None else state
+        self._workspace_root = workspace_root or context.workspace_root
+        self._state = vis_state if state is None else state
         self._trees = {}
         self._lock = threading.Lock()
         self._quiet_until = 0.0
-        self._background = process.is_hosted() if background is None else background
+        self._background = background
         # Root -> (thread, errors) that builds its tree; the post-block check in flight.
         self._building = {}
         self._job = None
@@ -115,12 +118,10 @@ class SyntaxGuard:
         """Whether the parser reads `path`, judged by its name."""
         return str(path).lower().endswith(self.suffixes)
 
-    def op_hooks(self):
-        """The hooks to pass as `vis.Extension(op_hooks=...)`."""
-        return (
-            vis.OpHook(["py3"], self.before_block),
-            vis.OpHook(["py3"], self.after_edit, phase="after"),
-        )
+    def register_hooks(self, extension):
+        """Register the checks before and after a Python block."""
+        extension.hook(when="before", op="py3")(self.before_block)
+        extension.hook(when="after", op="py3")(self.after_edit)
 
     def before_block(self, call):
         """List the workspace's files before a Python block can change them."""
@@ -200,13 +201,13 @@ class SyntaxGuard:
     def _context_root(self, env):
         """The workspace root of a `ctx` call.
 
-        Vis puts the value of `vis.ctx.workspace.root()` in `env` as `session_root`, so
+        Vis puts the value of `context.workspace_root()` in `env` as `session_root`, so
         the default guard reads it there and saves one host call. Without that key,
         or with its own `workspace_root`, the guard still asks that function.
         """
         env = env if isinstance(env, Mapping) else {}
         given = env.get("session_root")
-        if given and self._workspace_root is vis.ctx.workspace.root:
+        if given and self._workspace_root is context.workspace_root:
             return Path(given)
         return Path(self._workspace_root())
 
@@ -371,10 +372,7 @@ class SyntaxGuard:
         if repairs is None:
             return
         key = f"{self.language}_syntax_repairs:{root}"
-        if repairs:
-            self._state[key] = repairs
-        elif self._state.get(key):
-            del self._state[key]
+        self._save(key, repairs)
 
     def _start_check(self, root, timing):
         """Check what the block changed in a background thread; `_settle` stores it."""
@@ -473,30 +471,32 @@ class SyntaxGuard:
 
     def _store(self, root, report):
         key = self._state_key(root)
-        if report:
-            self._state[key] = report
-        elif self._state.get(key):
-            del self._state[key]
+        self._save(key, report)
+
+    def _save(self, key, value):
+        if self._state is vis_state:
+            if value:
+                vis_state.set(key, value)
+            else:
+                vis_state.delete(key)
+        elif value:
+            self._state[key] = value
+        else:
+            self._state.pop(key, None)
 
     def _log_timing(self, where, timing):
         """Log where a slow call spent its time; a background thread never logs."""
         line = timing.line()
         if line is None or getattr(self._local, "logs", None) is not None:
             return
-        try:
-            vis.log.info(f"{self.language} syntax guard, {where}: {line}")
-        except Exception:
-            pass
+        _LOG.info("%s syntax guard, %s: %s", self.language, where, line)
 
     def _log(self, where, error):
         logs = getattr(self._local, "logs", None)
         if logs is not None:
             logs.append((where, error))
             return
-        try:
-            vis.log.warn(f"{self.language} syntax guard, {where}: {error}")
-        except Exception:
-            pass
+        _LOG.warning("%s syntax guard, %s: %s", self.language, where, error)
 
 
 class _Timing:

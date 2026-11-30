@@ -11,7 +11,7 @@ import os
 import time
 from pathlib import Path
 
-import blockether.vis.extension as vis
+from blockether.vis import context
 
 from vis_lang_interface import process
 from vis_lang_interface.project import IGNORED_DIRECTORIES
@@ -180,12 +180,10 @@ def _shared_listing(root):
 
     The host answers only for its own workspace root.
     """
-    if not process.is_hosted():
-        return None
     try:
-        if Path(vis.ctx.workspace.root()) != root:
+        if Path(context.workspace_root()) != root:
             return None
-        files = vis.ctx.workspace.files()
+        files = context.workspace_files()
     except Exception:
         return None
     return None if files is None else [os.fspath(path) for path in files]

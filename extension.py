@@ -1,11 +1,9 @@
 """Vis entrypoint. The contract lives in vis_lang_interface."""
 
-import blockether.vis.extension as vis
+from blockether.vis import Extension
 
-vis.extension.register(
-    vis.Extension(
-        name="vis-lang-interface",
-        description="The shared contract for Vis language extensions.",
-        version="4.3.4",
-    )
+extension = Extension(
+    name="vis-lang-interface",
+    description="The shared contract for Vis language extensions.",
+    version="5.0.0",
 )

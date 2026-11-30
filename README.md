@@ -10,8 +10,8 @@ Add the contract to your extension's `pyproject.toml`:
 ```toml
 [project]
 dependencies = [
-  "vis-agent>=0.7.1",
-  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@v4.3.4",
+  "vis-agent>=0.8.0",
+  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@v5.0.0",
 ]
 ```
 

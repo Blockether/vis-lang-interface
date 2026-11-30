@@ -6,7 +6,7 @@ the same shape of protocol with their runtime: one JSON request per line in, one
 JSON answer per line out.
 
 Those two lines cannot be the child's own stdin and stdout any more. Everything
-a language extension starts goes through `vis.shells.start_jailed`. A shell child runs
+a language extension starts goes through `Shell(..., is_jailed=True)`. A shell child runs
 under a pty that merges stdout with stderr and normalizes what passes through. A
 framed protocol does not survive that.
 
@@ -30,14 +30,13 @@ import queue
 import select
 import shlex
 import shutil
-import tempfile
 import threading
 import time
 
 from vis_lang_interface.process import (
-    RUN_PREFIX,
     _shell_result,
     attach_shell,
+    run_directory,
     spawn,
     tool_path,
 )
@@ -82,7 +81,7 @@ class Rendezvous:
                 if not os.path.exists(fifo):
                     raise FileNotFoundError(errno.ENOENT, "No rendezvous FIFO.", fifo)
         else:
-            self.path = tempfile.mkdtemp(prefix=f"{RUN_PREFIX}{name}-")
+            self.path = str(run_directory(name))
             self.requests = os.path.join(self.path, "requests")
             self.answers = os.path.join(self.path, "answers")
             os.mkfifo(self.requests, 0o600)
@@ -209,7 +208,8 @@ class Runtime:
     def exit_code(self):
         """What the runtime exited with, or None while it is still running."""
         try:
-            return self.shell.logs(-1).get("exit")
+            result = self.shell.poll()
+            return None if result is None else result.get("exit")
         except Exception:
             return None
 
@@ -222,7 +222,7 @@ class Runtime:
         kernel then says whether the process is still there.
         """
         try:
-            return str(self.shell.logs(-1).get("status")) == "running"
+            return self.shell.poll() is None
         except Exception:
             return _process_exists(self.pid)
 
@@ -353,7 +353,7 @@ class Runtime:
 
     def _stop_shell(self):
         try:
-            self.shell.cancel()
+            self.shell.stop()
         except Exception:
             # An exited runtime has no entry left to stop, which is the outcome
             # this method wanted.
@@ -536,7 +536,7 @@ def _attach(shell_id, argv, cwd):
         handle = attach_shell(shell_id)
     except Exception:
         return None
-    if handle.done():
+    if handle.poll() is not None:
         return None
     path = _kept_rendezvous(handle.command, argv)
     meeting = None
@@ -547,7 +547,7 @@ def _attach(shell_id, argv, cwd):
             meeting = None
     if meeting is None:
         try:
-            handle.cancel()
+            handle.stop()
         except Exception:
             pass
         return None

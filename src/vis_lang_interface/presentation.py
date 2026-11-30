@@ -5,7 +5,7 @@ shows a capitalized headline that names the task and a summary that a reader can
 act on. It also shows the findings, grouped where a reader looks for them. Lint
 findings are grouped by directory, and a test run by failing test. Nothing below
 a summary repeats it. Build a render callback with `renderer` and give it to
-`vis.Activity`.
+`_activity.Activity`.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import shlex
 import textwrap
 from dataclasses import fields
 
-import blockether.vis.extension as vis
+from blockether.vis import activity as _activity
 
 from vis_lang_interface.results import LEVELS
 
@@ -29,7 +29,7 @@ MAX_LINE = 200
 
 # Vis hosts that predate check verdicts refuse the keyword; the summary reports alone.
 _REPORTS_VERDICT = "verdict" in {
-    field.name for field in fields(vis.ActivityPresentation)
+    field.name for field in fields(_activity.ActivityPresentation)
 }
 
 
@@ -125,9 +125,11 @@ def _location(path, line):
 def _checks(label, summary, content, sections=(), *, is_passed):
     """A check's presentation, carrying its verdict to Vis hosts that read one."""
     if not _REPORTS_VERDICT:
-        return vis.ActivityPresentation(label, summary, content, sections)
+        return _activity.ActivityPresentation(label, summary, content, sections)
     verdict = "passed" if is_passed else "failed"
-    return vis.ActivityPresentation(label, summary, content, sections, verdict=verdict)
+    return _activity.ActivityPresentation(
+        label, summary, content, sections, verdict=verdict
+    )
 
 
 def _line_changes(result):
@@ -142,7 +144,9 @@ def _command(result):
     if not result.command:
         return ()
     chosen = (
-        (vis.ActivityText(f"Chosen by {result.chosen_by}"),) if result.chosen_by else ()
+        (_activity.ActivityText(f"Chosen by {result.chosen_by}"),)
+        if result.chosen_by
+        else ()
     )
     return (*_block("Command", shlex.join(result.command), "shell"), *chosen)
 
@@ -155,7 +159,9 @@ def format_presentation(label, result):
     list stay in the result that a model reads. The activity repeats neither. It
     shows the command that ran, when the extension reports one.
     """
-    return vis.ActivityPresentation(label, _format_summary(result), _command(result))
+    return _activity.ActivityPresentation(
+        label, _format_summary(result), _command(result)
+    )
 
 
 def _format_summary(result):
@@ -180,7 +186,7 @@ def _format_summary(result):
 def _findings(rows, directory=""):
     """`rows` as a findings table. Within `directory`, a file is named alone."""
     shown = rows[:MAX_FINDINGS]
-    table = vis.ActivityTable(
+    table = _activity.ActivityTable(
         ("Location", "Level", "Rule", "Message"),
         tuple(
             (
@@ -197,14 +203,14 @@ def _findings(rows, directory=""):
     if len(shown) == len(rows):
         return (table,)
     note = f"Showing the first {len(shown)} of {len(rows)} findings."
-    return (table, vis.ActivityText(note))
+    return (table, _activity.ActivityText(note))
 
 
 def _directory_section(directory, rows):
     """One directory's findings, with its own counts in the summary."""
     files = sorted({row.path for row in rows})
     where = posixpath.basename(files[0]) if len(files) == 1 else _files(len(files))
-    return vis.ActivitySection(
+    return _activity.ActivitySection(
         _line(directory),
         _line(f"{_tally(rows)} in {where}"),
         _findings(rows, directory),
@@ -249,7 +255,7 @@ def _found(label, result, after=()):
     content = ()
     if len(directories) > MAX_SECTIONS:
         note = f"Showing the first {MAX_SECTIONS} of {len(directories)} directories."
-        content = (vis.ActivityText(note),)
+        content = (_activity.ActivityText(note),)
     return _checks(label, summary, (*content, *after), sections, is_passed=False)
 
 
@@ -292,15 +298,15 @@ def _failure_section(failure):
     said = " · ".join(part for part in (named, reason.strip()) if part)
     summary = _line(said)
     if summary != _flat(said):
-        content = (vis.ActivityCode(_clip(message)),)
+        content = (_activity.ActivityCode(_clip(message)),)
     elif details.strip():
-        content = (vis.ActivityCode(_clip(textwrap.dedent(details))),)
+        content = (_activity.ActivityCode(_clip(textwrap.dedent(details))),)
     else:
         content = ()
     if location != named:
-        content = (vis.ActivityText(location), *content)
+        content = (_activity.ActivityText(location), *content)
     headline = _tail(failure.test) or _line(failure.path) or "Unnamed test"
-    return vis.ActivitySection(headline, summary or "no message", content)
+    return _activity.ActivitySection(headline, summary or "no message", content)
 
 
 def _coverage_said(coverage):
@@ -326,16 +332,16 @@ def _coverage_content(coverage):
         )
         columns = ("File", "Covered", coverage.unit.capitalize())
         content.append(
-            vis.ActivityTable(columns + (("Branches",) if branches else ()), rows)
+            _activity.ActivityTable(columns + (("Branches",) if branches else ()), rows)
         )
         if len(coverage.files) > MAX_ROWS:
             content.append(
-                vis.ActivityText(
+                _activity.ActivityText(
                     f"Showing the {MAX_ROWS} least covered of {_files(len(coverage.files))}."
                 )
             )
     if coverage.report:
-        content.append(vis.ActivityText(f"Report: {coverage.report}"))
+        content.append(_activity.ActivityText(f"Report: {coverage.report}"))
     return content
 
 
@@ -353,13 +359,15 @@ def _gap_section(row):
         for gap in shown
     )
     content = []
-    content.append(vis.ActivityTable(("Line", "Kind", "Never ran"), rows))
+    content.append(_activity.ActivityTable(("Line", "Kind", "Never ran"), rows))
     if len(row.gaps) > len(shown):
         content.append(
-            vis.ActivityText(f"Showing the first {len(shown)} of {len(row.gaps)} gaps.")
+            _activity.ActivityText(
+                f"Showing the first {len(shown)} of {len(row.gaps)} gaps."
+            )
         )
     summary = f"{_count(len(row.gaps), 'gap')} · {row.percent:.1f}% covered"
-    return vis.ActivitySection(row.path, summary, tuple(content))
+    return _activity.ActivitySection(row.path, summary, tuple(content))
 
 
 def test_presentation(label, result):
@@ -378,9 +386,9 @@ def test_presentation(label, result):
         note = (
             f"Showing the first {len(shown)} of {len(result.failures)} failing tests."
         )
-        content.append(vis.ActivityText(note))
+        content.append(_activity.ActivityText(note))
     elif not result.failures and not result.is_passed and result.output:
-        content.append(vis.ActivityCode(_clip(result.output)))
+        content.append(_activity.ActivityCode(_clip(result.output)))
     coverage = result.coverage
     if coverage is not None:
         summary += f" · {_coverage_said(coverage)}"
@@ -405,7 +413,7 @@ def build_presentation(label, result):
             (artifact.path, artifact.kind, _size(artifact.size_bytes))
             for artifact in result.artifacts[:MAX_ROWS]
         )
-        content.append(vis.ActivityTable(("Artifact", "Kind", "Size"), rows))
+        content.append(_activity.ActivityTable(("Artifact", "Kind", "Size"), rows))
     if result.diagnostics:
         rows = tuple(
             (
@@ -415,17 +423,20 @@ def build_presentation(label, result):
             )
             for row in result.diagnostics[:MAX_ROWS]
         )
-        content.append(vis.ActivityTable(("Location", "Level", "Message"), rows))
+        content.append(_activity.ActivityTable(("Location", "Level", "Message"), rows))
     elif not result.artifacts and result.output:
-        content.append(vis.ActivityText(_clip(result.output)))
-    return vis.ActivityPresentation(label, summary, tuple(content))
+        content.append(_activity.ActivityText(_clip(result.output)))
+    return _activity.ActivityPresentation(label, summary, tuple(content))
 
 
 def _block(heading, text, language=None):
     """`text` as code under its `heading`, or nothing when there is no text."""
     if not text.strip():
         return ()
-    return (vis.ActivityHeading(heading), vis.ActivityCode(_clip(text), language))
+    return (
+        _activity.ActivityHeading(heading),
+        _activity.ActivityCode(_clip(text), language),
+    )
 
 
 def _repl_summary(result):
@@ -463,7 +474,7 @@ def repl_presentation(label, result):
         *_block("Error", result.error),
         *_block("Value", result.value, result.language),
     )
-    return vis.ActivityPresentation(label, _repl_summary(result), content)
+    return _activity.ActivityPresentation(label, _repl_summary(result), content)
 
 
 def session_presentation(label, session):
@@ -473,7 +484,7 @@ def session_presentation(label, session):
     that repeats it. A session without a detail reads as its state.
     """
     happened = session.detail or ("running" if session.is_running else "not running")
-    return vis.ActivityPresentation(label, _line(f"{session.id} · {happened}"))
+    return _activity.ActivityPresentation(label, _line(f"{session.id} · {happened}"))
 
 
 def code_argument(language):
@@ -506,7 +517,7 @@ def renderer(label, build, *, describe=None):
             the call runs, and above the error when it fails.
 
     Returns:
-        A callback for `vis.Activity(render=...)`.
+        A callback for `_activity.Activity(render=...)`.
     """
 
     def given(args, kwargs):
@@ -521,22 +532,25 @@ def renderer(label, build, *, describe=None):
             detail = _clip(str(error), 1000) if error else "no detail"
             content = given(args, kwargs)
             if content:
-                content += (vis.ActivityHeading("Error"), vis.ActivityCode(detail))
+                content += (
+                    _activity.ActivityHeading("Error"),
+                    _activity.ActivityCode(detail),
+                )
             else:
-                content = (vis.ActivityText(detail),)
-            return vis.ActivityPresentation(label, "failed", content)
+                content = (_activity.ActivityText(detail),)
+            return _activity.ActivityPresentation(label, "failed", content)
         if phase == "start":
             content = given(args, kwargs)
             if content:
-                return vis.ActivityPresentation(label, "running", content)
+                return _activity.ActivityPresentation(label, "running", content)
         return None
 
     return render
 
 
 def activity(label, build, *, show_start=True, describe=None):
-    """A complete `vis.Activity` for a language binding. See `renderer`."""
-    return vis.Activity(
+    """A complete `_activity.Activity` for a language binding. See `renderer`."""
+    return _activity.Activity(
         label=label,
         render=renderer(label, build, describe=describe),
         show_start=show_start,

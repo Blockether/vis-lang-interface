@@ -1,6 +1,6 @@
 """Running a language toolchain as a child process.
 
-Everything a language extension starts goes through `vis.shells.start_jailed`. So the
+Everything a language extension starts goes through `Shell(..., is_jailed=True)`. So the
 confinement that the person running Vis turned on covers the toolchain as much
 as the model's own shell. A jailed toolchain still reaches the package indexes
 it needs. Maven, Clojars and PyPI answer through the egress proxy.
@@ -23,12 +23,11 @@ import shlex
 import shutil
 import tempfile
 import time
-from concurrent.futures import wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, TypedDict
 
-import blockether.vis.extension as vis
+from blockether import vis
 
 RUN_PREFIX = "vis-lang-"
 """Prefix of the private directory one run reads and writes through."""
@@ -122,7 +121,15 @@ def vis_python():
     Returns:
         The launcher and the shared packages. The launcher is empty without a Vis.
     """
-    found = vis.python.runtime()
+    try:
+        found = vis.python.runtime()
+    except vis.errors.NotBound:
+        launcher = shutil.which("vis-agent")
+        home = Path(os.environ.get("VIS_HOME", "~/.vis")).expanduser()
+        packages = Path(
+            os.environ.get("VIS_PYTHON_PACKAGES", home / "python" / "packages")
+        )
+        return VisPython((launcher,) if launcher else (), packages.expanduser())
     return VisPython(tuple(found.launcher), Path(found.shared_packages))
 
 
@@ -145,40 +152,18 @@ def tool_path(program, hint=""):
     return found
 
 
-def is_hosted():
-    """Whether a Vis host is in the room to confine and own what we start.
-
-    Returns:
-        True inside a Vis process, False in a bare test run or an extension
-        driven by hand.
-    """
-    return not hasattr(vis, "outside")
-
-
-def shell_call():
-    """The shell this process starts children with.
-
-    Inside Vis, that is `vis.shells.start_jailed` and nothing else. A refusal from it
-    is the jail saying no. Retrying the same command without confinement would
-    be exactly the escape that the jail exists to prevent.
-
-    Outside a Vis process, there is no host to enforce a jail and no session to
-    confine to. Examples are this repository's own test run and an extension
-    driven by hand. There, the local shell runs the command.
-
-    Returns:
-        The callable that starts or attaches to a shell.
-    """
-    return vis.shells.start_jailed if is_hosted() else vis.shells.start
+def shell_call(command, **options):
+    """Start a child in the Vis jail. A refusal must not retry without it."""
+    return vis.Shell(command, is_jailed=True, **options)
 
 
 def attach_shell(shell_id):
     """Get the live shell without starting a child under this id."""
-    return vis.shells.attach(shell_id, is_jailed=is_hosted())
+    return vis.Shell.attach(shell_id, is_jailed=True)
 
 
 def call_env():
-    """Variables that a `before` op hook added to this tool call with `vis.hook.env`.
+    """Variables that a `before` op hook added to this tool call with `hooks.env`.
 
     A name mapped to None is unset for the child. `run` gives these to its child,
     which ends inside the call. A child that outlives the call, such as a REPL,
@@ -188,10 +173,10 @@ def call_env():
     Returns:
         A new `{name: value or None}` map, empty when no hook added variables.
     """
-    return {
-        str(name): None if value is None else str(value)
-        for name, value in (vis.ctx.env.call() or {}).items()
-    }
+    try:
+        return vis.context.call_env()
+    except (vis.errors.NotBound, vis.errors.NoCall):
+        return {}
 
 
 def env_fingerprint(values):
@@ -219,6 +204,7 @@ class _ShellOptions(TypedDict, total=False):
     cwd: str
     env: dict[str, str | None]
     id: str
+    allow_read_write: list[str]
 
 
 def spawn(command, *, cwd=None, env=None, read_write=(), shell_id=None):
@@ -235,7 +221,7 @@ def spawn(command, *, cwd=None, env=None, read_write=(), shell_id=None):
             the same live child from a later process. None lets the host pick.
 
     Returns:
-        A shell Future with `logs` and `type`.
+        A shell handle with `logs` and `type`.
     """
     options: _ShellOptions = {}
     if cwd:
@@ -244,12 +230,9 @@ def spawn(command, *, cwd=None, env=None, read_write=(), shell_id=None):
         options["env"] = dict(env)
     if shell_id:
         options["id"] = str(shell_id)
-    start = shell_call()
-    if start is vis.shells.start_jailed and read_write:
-        return vis.shells.start_jailed(
-            str(command), allow_read_write=[str(path) for path in read_write], **options
-        )
-    return start(str(command), **options)
+    if read_write:
+        options["allow_read_write"] = [str(path) for path in read_write]
+    return shell_call(str(command), **options)
 
 
 class _ShellWaitExpired(TimeoutError):
@@ -258,9 +241,15 @@ class _ShellWaitExpired(TimeoutError):
 
 def _shell_result(handle, timeout_s):
     """Wait for the child without stopping it if the deadline passes."""
-    if not handle.done() and wait([handle], timeout=timeout_s).not_done:
+    result = handle.poll()
+    if result is not None:
+        return result
+    if timeout_s is not None and timeout_s <= 0:
         raise _ShellWaitExpired
-    return handle.result()
+    try:
+        return handle.wait(timeout=timeout_s)
+    except vis.errors.VisTimeout as exc:
+        raise _ShellWaitExpired from exc
 
 
 def run_directory(name="run"):
@@ -272,7 +261,8 @@ def run_directory(name="run"):
     Returns:
         The created directory.
     """
-    return Path(tempfile.mkdtemp(prefix=f"{RUN_PREFIX}{name}-"))
+    scratch = call_env().get("VIS_SESSION_TMPDIR")
+    return Path(tempfile.mkdtemp(prefix=f"{RUN_PREFIX}{name}-", dir=scratch))
 
 
 def run(command, *, cwd=None, timeout_s=300, stdin=None, env=None, read_write=()):
@@ -326,9 +316,11 @@ def run(command, *, cwd=None, timeout_s=300, stdin=None, env=None, read_write=()
             )
             settled = _shell_result(handle, remaining)
         except _ShellWaitExpired:
-            handle.cancel()
-            if not handle.done():
-                wait([handle], timeout=5)
+            handle.stop()
+            try:
+                _shell_result(handle, 5)
+            except _ShellWaitExpired:
+                pass
             raise ToolTimeout(f"{argv[0]} did not finish within {timeout_s}s") from None
         exit_code = settled.get("exit")
         if settled.get("status") != "exited" or not isinstance(exit_code, int):

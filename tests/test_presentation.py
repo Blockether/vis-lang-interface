@@ -1,7 +1,7 @@
 """Every language binding renders the same states the same way."""
 
-import blockether.vis.extension as vis
 import pytest
+from blockether.vis import activity as _activity
 
 from vis_lang_interface import (
     BuildArtifact,
@@ -21,18 +21,18 @@ from vis_lang_interface import (
 )
 
 
-def _table(block: object) -> vis.ActivityTable:
-    assert isinstance(block, vis.ActivityTable), block
+def _table(block: object) -> _activity.ActivityTable:
+    assert isinstance(block, _activity.ActivityTable), block
     return block
 
 
-def _text(block: object) -> vis.ActivityText:
-    assert isinstance(block, vis.ActivityText), block
+def _text(block: object) -> _activity.ActivityText:
+    assert isinstance(block, _activity.ActivityText), block
     return block
 
 
-def _code(block: object) -> vis.ActivityCode:
-    assert isinstance(block, vis.ActivityCode), block
+def _code(block: object) -> _activity.ActivityCode:
+    assert isinstance(block, _activity.ActivityCode), block
     return block
 
 
@@ -243,7 +243,7 @@ def test_each_failing_test_is_its_own_section():
         (),
     )
     assert div.summary == "test_math.py:20 · ZeroDivisionError: division by zero"
-    assert isinstance(div.content[0], vis.ActivityCode)
+    assert isinstance(div.content[0], _activity.ActivityCode)
     assert div.content[0].text == "in divide()"
 
 

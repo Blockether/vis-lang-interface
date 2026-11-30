@@ -1,12 +1,14 @@
 """Running a toolchain program reports its output, status and absence."""
 
 import sys
-from concurrent.futures import Future
+from types import SimpleNamespace
 
-import blockether.vis.extension as vis
 import pytest
+from blockether import vis
 
 from vis_lang_interface import ToolMissing, ToolTimeout, process
+
+_host_start = process.shell_call
 
 
 def test_run_captures_output_and_status():
@@ -55,7 +57,7 @@ def test_run_applies_one_calls_environment():
 
 def test_run_gives_a_child_the_variables_of_an_op_hook(monkeypatch):
     added = {"VIS_LANG_HOOK": "from-hook"}
-    monkeypatch.setattr(vis.ctx.env, "call", lambda: added)
+    monkeypatch.setattr(vis.context, "call_env", lambda: added)
     done = process.run(
         [sys.executable, "-c", "import os; print(os.environ.get('VIS_LANG_HOOK'))"]
     )
@@ -63,7 +65,7 @@ def test_run_gives_a_child_the_variables_of_an_op_hook(monkeypatch):
 
 
 def test_the_callers_own_variables_win_over_an_op_hook(monkeypatch):
-    monkeypatch.setattr(vis.ctx.env, "call", lambda: {"VIS_LANG_PROBE": "hook"})
+    monkeypatch.setattr(vis.context, "call_env", lambda: {"VIS_LANG_PROBE": "hook"})
     done = process.run(
         [sys.executable, "-c", "import os; print(os.environ['VIS_LANG_PROBE'])"],
         env={"VIS_LANG_PROBE": "tool"},
@@ -114,7 +116,11 @@ def test_vis_python_runs_the_vis_that_the_host_names(tmp_path, monkeypatch):
 
 
 def test_vis_python_finds_vis_on_path_outside_a_vis_process(tmp_path, monkeypatch):
-    # vis#479: outside a Vis process, `vis.python.runtime` keeps the PATH rule.
+    # vis#479: outside a Vis process, launcher discovery keeps the PATH rule.
+    def unbound():
+        raise vis.errors.NotBound("No host")
+
+    monkeypatch.setattr(vis.python, "runtime", unbound)
     agent = tmp_path / "bin" / "vis-agent"
     agent.parent.mkdir()
     agent.write_text("#!/bin/sh\n")
@@ -137,75 +143,72 @@ def test_timeout_names_the_program():
         process.run([sys.executable, "-c", "import time; time.sleep(30)"], timeout_s=1)
 
 
-def test_run_reads_exit_from_a_shell_future(monkeypatch):
-    future = Future()
-    future.set_result({"status": "exited", "exit": 3})
-    monkeypatch.setattr(process, "spawn", lambda *args, **kwargs: future)
-
+def test_run_reads_exit_from_a_completed_shell(monkeypatch):
+    shell = SimpleNamespace(poll=lambda: {"status": "exited", "exit": 3})
+    monkeypatch.setattr(process, "spawn", lambda *args, **kwargs: shell)
     assert process.run([sys.executable]).exit_code == 3
 
 
 def test_a_terminal_host_timeout_is_not_a_run_timeout(monkeypatch):
-    future = Future()
     error = TimeoutError("host operation failed")
-    future.set_exception(error)
-    monkeypatch.setattr(process, "spawn", lambda *args, **kwargs: future)
+
+    def fail(**options):
+        raise error
+
+    shell = SimpleNamespace(poll=lambda: None, wait=fail)
+    monkeypatch.setattr(process, "spawn", lambda *args, **kwargs: shell)
     with pytest.raises(TimeoutError) as raised:
         process.run([sys.executable])
     assert raised.value is error
 
 
-def test_run_cancels_a_shell_future_on_timeout(monkeypatch):
-    future = Future()
-    monkeypatch.setattr(process, "spawn", lambda *args, **kwargs: future)
+def test_wait_timeout_does_not_stop_shared_child():
+    def expire(*, timeout):
+        assert timeout == 1
+        raise vis.errors.VisTimeout("still running")
 
+    shell = SimpleNamespace(poll=lambda: None, wait=expire)
+    with pytest.raises(process._ShellWaitExpired):
+        process._shell_result(shell, 1)
+
+
+def test_run_stops_its_own_shell_on_timeout(monkeypatch):
+    stopped = []
+    shell = SimpleNamespace(
+        poll=lambda: {"status": "stopped"} if stopped else None,
+        stop=lambda: stopped.append(True),
+    )
+    monkeypatch.setattr(process, "spawn", lambda *args, **kwargs: shell)
     with pytest.raises(ToolTimeout, match="did not finish"):
         process.run([sys.executable], timeout_s=0)
-    assert future.cancelled()
+    assert stopped == [True]
 
 
-def test_inside_vis_every_child_goes_through_the_jail(monkeypatch):
-    """`vis.outside` exists only where there is no Vis host to confine anything."""
-    assert process.shell_call() is vis.shells.start
-    monkeypatch.delattr(vis, "outside")
-    assert process.shell_call() is vis.shells.start_jailed
+def test_a_jail_refusal_does_not_retry(monkeypatch):
+    attempts = []
+
+    def refuse(command, *, is_jailed, **options):
+        attempts.append(is_jailed)
+        raise vis.errors.PermissionDenied("Shell is not allowed")
+
+    monkeypatch.setattr(vis, "Shell", refuse)
+    monkeypatch.setattr(process, "shell_call", _host_start)
+    with pytest.raises(vis.errors.PermissionDenied):
+        process.spawn("true")
+    assert attempts == [True]
 
 
 def _recorded(monkeypatch):
     """The options every child of this test is started with."""
     seen = []
-    started = vis.shells.start
+    start = process.shell_call
 
     def recording(command, *, allow_read_write, **options):
         seen.append(allow_read_write)
-        return started(command, **options)
+        return start(command, allow_read_write=allow_read_write, **options)
 
-    monkeypatch.delattr(vis, "outside")
-    monkeypatch.setattr(vis.shells, "start_jailed", recording)
+    monkeypatch.setattr(process, "shell_call", recording)
     return seen
-
-
-def test_a_local_run_uses_only_public_start_options(monkeypatch):
-    started = vis.shells.start
-
-    def strict(command, *, cwd=None, id=None, env=None, stdin=None):
-        assert isinstance(command, str)
-        return started(command, cwd=cwd, id=id, env=env, stdin=stdin)
-
-    monkeypatch.setattr(vis.shells, "start", strict)
-    assert process.run([sys.executable, "-c", "print('hi')"], timeout_s=5).out == "hi\n"
-
-
-def test_a_run_reads_a_completed_future_without_a_result_timeout(monkeypatch):
-    class Finished(Future):
-        def result(self, timeout=None):
-            assert timeout is None
-            return super().result(timeout=0)
-
-    future = Finished()
-    future.set_result({"status": "exited", "exit": 3})
-    monkeypatch.setattr(process, "spawn", lambda *args, **kwargs: future)
-    assert process.run([sys.executable]).exit_code == 3
 
 
 def test_a_run_grants_only_its_own_directory_by_default(monkeypatch):
