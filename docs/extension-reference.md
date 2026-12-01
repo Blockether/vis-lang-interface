@@ -175,6 +175,11 @@ Give `start` a `shell_id` to keep the runtime across that restart. The runtime t
 FIFOs, and the next `start` with the same id, command and directory attaches to it. Call `detach`
 to leave a kept runtime running, and `stop` to end it.
 
+Every runtime gets `VIS_LANG_IDLE_S`, 900 seconds unless `start` gets another `idle_s`. The
+runtime must exit when no request ran for that many seconds and no request runs now. A value of 0
+turns the limit off. Only the runtime knows that a request runs, so it keeps the clock itself, and
+a kept runtime ends also when no Python process holds it any more.
+
 ```python
 live = runtime.start(["python3", driver_path], cwd=project, shell_id="my-runtime")
 live.detach()

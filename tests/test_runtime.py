@@ -107,6 +107,27 @@ def test_stopping_ends_the_runtime(tmp_path):
         live.request({"op": "ping"}, 5)
 
 
+IDLE = """import sys, json, os
+for line in sys.stdin:
+    request = json.loads(line)
+    sys.stdout.write(json.dumps({'id': request.get('id'), 'idle': os.environ.get('VIS_LANG_IDLE_S')}) + '\\n')
+    sys.stdout.flush()
+"""
+
+
+def test_a_runtime_gets_its_idle_limit(tmp_path):
+    # A kept runtime that nobody calls must end itself: it held a JVM for hours.
+    command = driver(tmp_path, IDLE)
+    default = runtime.start(command, cwd=tmp_path, name="test")
+    off = runtime.start(command, cwd=tmp_path, name="test", idle_s=0)
+    try:
+        assert default.request({"id": "a"}, 10)["idle"] == "900"
+        assert off.request({"id": "b"}, 10)["idle"] == "0"
+    finally:
+        default.stop()
+        off.stop()
+
+
 def test_a_missing_runtime_program_names_itself(tmp_path):
     with pytest.raises(ToolMissing, match="vis-no-such-runtime"):
         runtime.start(["vis-no-such-runtime"], cwd=tmp_path)

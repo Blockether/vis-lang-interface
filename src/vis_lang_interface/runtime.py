@@ -18,7 +18,10 @@ about itself, and a failed start gives back that log.
 
 Closing the request FIFO is what ends a runtime, so an extension that goes away
 never leaves an interpreter behind. A kept runtime is the exception: it holds
-its own FIFOs, outlives the process that started it and ends only on `stop`.
+its own FIFOs and outlives the process that started it. Nothing can then close
+its channel, so every runtime also ends itself when it is idle: `start` gives it
+`VIS_LANG_IDLE_S`, and the runtime exits when no request ran for that many
+seconds and no request runs now.
 """
 
 from __future__ import annotations
@@ -43,6 +46,12 @@ from vis_lang_interface.process import (
 
 DEFAULT_TIMEOUT_S = 120.0
 """Seconds `request` waits for an answer when the caller names no budget."""
+
+IDLE_ENV = "VIS_LANG_IDLE_S"
+"""Variable that gives a runtime its idle limit in seconds. 0 turns the limit off."""
+
+IDLE_LIMIT_S = 900
+"""Seconds without a request after which a runtime ends itself: 15 minutes."""
 
 LOG_TAIL_LINES = 40
 """Lines of the runtime's own output a failure hands back."""
@@ -444,13 +453,15 @@ def start(
     name="runtime",
     meeting=None,
     shell_id=None,
+    idle_s=IDLE_LIMIT_S,
 ):
     """Start `command` as a confined runtime listening on its own rendezvous.
 
     The child is spawned through the workspace jail, with its stdin and stdout
     already wired to the rendezvous. The rendezvous directory is granted to it
     by name. `VIS_LANG_RENDEZVOUS` names that directory for a runtime that wants
-    to know where it is.
+    to know where it is. `VIS_LANG_IDLE_S` gives it `idle_s`. The runtime must
+    exit when no request ran for that many seconds and no request runs now.
 
     With `shell_id`, the runtime is kept: it outlives the Python process that
     started it, for example a sandbox restart. A later `start` with the same id,
@@ -468,6 +479,8 @@ def start(
             runtime started from a file placed next to its FIFOs. Starting
             takes it over, closing it if the runtime never comes up.
         shell_id: Shell id that keeps the runtime across processes.
+        idle_s: Seconds without a request after which the runtime ends
+            itself. 0 turns the limit off.
 
     Returns:
         The live `Runtime`.
@@ -495,7 +508,11 @@ def start(
         handle = spawn(
             line,
             cwd=cwd,
-            env={**dict(env or {}), "VIS_LANG_RENDEZVOUS": meeting.path},
+            env={
+                **dict(env or {}),
+                "VIS_LANG_RENDEZVOUS": meeting.path,
+                IDLE_ENV: str(max(0, int(idle_s))),
+            },
             read_write=[meeting.path, *read_write],
             shell_id=shell_id,
         )
@@ -556,6 +573,8 @@ def _attach(shell_id, argv, cwd):
 
 __all__ = [
     "DEFAULT_TIMEOUT_S",
+    "IDLE_ENV",
+    "IDLE_LIMIT_S",
     "LOG_TAIL_LINES",
     "Rendezvous",
     "Runtime",
