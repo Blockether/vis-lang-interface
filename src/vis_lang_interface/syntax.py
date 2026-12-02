@@ -7,11 +7,9 @@ Each repair uses a separate atomic replacement and checks for concurrent changes
 The block's earlier writes are not transactional and cannot be rolled back.
 Unresolved errors and completed repairs reach the next request through ``ctx``.
 
-Inside Vis, the guard keeps its work off the block's path. The first ``ctx``
-call lists the workspace and builds the file tree in a background thread. After
-a block, a background thread checks and repairs the changed files. The next
-guard call waits for that thread, then stores its report. Background threads
-never call the host.
+The edit hooks list the workspace because Git ignore rules require a host call.
+After a block, a background thread checks and repairs the changed files. The next
+guard call takes the report and stores it. Background threads never call the host.
 
 The guard has no parser. If its parser is unavailable, it allows the operation
 and logs the failure. An unavailable parser never authorizes a repair.
@@ -45,7 +43,7 @@ REFRESH_S = 300.0
 MOST_REPORTED = 20
 # After the parser fails, the guard stops asking it for this long.
 QUIET_S = 120.0
-# Longest time `ctx` waits for the post-block check. A longer check reports later.
+# Longest time `ctx` waits for the hook lock and the post-block check.
 CONTEXT_WAIT_S = 0.1
 # A guard call or check that takes this long logs where its time went.
 SLOW_S = 0.1
@@ -78,8 +76,8 @@ class SyntaxGuard:
             `context.workspace_root` by default.
         state: Mapping that keeps the report between calls; `vis.state` by
             default.
-        background: Whether listings and post-block checks run in background
-            threads; enabled by the hosted extension.
+        background: Whether post-block checks run in a background thread;
+            enabled by the hosted extension.
     """
 
     def __init__(
@@ -104,12 +102,13 @@ class SyntaxGuard:
         self._repair = repair
         self._workspace_root = workspace_root or context.workspace_root
         self._state = state
+        # Replace complete snapshots; a context that times out can read one without the lock.
+        self._snapshots = {}
+        self._unsaved = set()
         self._trees = {}
         self._lock = threading.Lock()
         self._quiet_until = 0.0
         self._background = background
-        # Root -> (thread, errors) that builds its tree; the post-block check in flight.
-        self._building = {}
         self._job = None
         # Log lines of a background thread, which must not call the host.
         self._local = threading.local()
@@ -161,22 +160,29 @@ class SyntaxGuard:
     def ctx(self, env=None):
         """Session context naming the files under the workspace that do not parse.
 
-        The context waits at most `CONTEXT_WAIT_S` for the check of the last
-        block. When that check still runs, the context gives the report from
-        before the block and says so; the next guard call stores the new report.
+        The context shares one `CONTEXT_WAIT_S` budget between the hook lock
+        and the last check. On timeout it gives the last known report and says
+        that a check is running.
         """
         timing = _Timing()
         try:
             with timing.wait("host"):
                 root = self._context_root(env)
-            with self._lock:
-                checked = self._settle(CONTEXT_WAIT_S, timing)
-                # The check in flight uses the tree; a new listing waits for it.
-                if self._background and checked:
-                    self._prewarm(root, timing)
-            with timing.wait("host"):
-                report = self._report(root)
-                repairs = self._read_state(f"{self.language}_syntax_repairs:{root}", [])
+            deadline = time.monotonic() + CONTEXT_WAIT_S
+            with timing.wait("lock"):
+                acquired = self._lock.acquire(timeout=CONTEXT_WAIT_S)
+            if acquired:
+                try:
+                    checked = self._settle(
+                        max(0.0, deadline - time.monotonic()), timing
+                    )
+                    with timing.wait("host"):
+                        report, repairs = self._snapshot(root)
+                finally:
+                    self._lock.release()
+            else:
+                checked = False
+                report, repairs = self._snapshots.get(root, ({}, ()))
         except Exception as error:
             self._log("context", error)
             return {}
@@ -191,7 +197,7 @@ class SyntaxGuard:
             rows = [*rows[:MOST_REPORTED], f"... and {hidden} more files"]
         context: dict[str, list[str] | str] = {self.key: rows} if rows else {}
         if repairs:
-            context[f"{self.language}_syntax_repairs"] = repairs
+            context[f"{self.language}_syntax_repairs"] = list(repairs)
         if not checked:
             context[f"{self.language}_syntax_check"] = (
                 "running: the errors are from before the last Python block"
@@ -292,7 +298,8 @@ class SyntaxGuard:
 
     def _recheck(self, root, changed, *, repair=False):
         """Parse the `{path: stamp}` files again and store what still does not parse."""
-        self._keep(root, *self._rechecked(root, self._report(root), changed, repair))
+        report, _ = self._snapshot(root)
+        self._keep(root, *self._rechecked(root, report, changed, repair))
 
     def _rechecked(self, root, report, changed, repair):
         """The new report and repair notes, without the host.
@@ -368,15 +375,22 @@ class SyntaxGuard:
 
     def _keep(self, root, report, repairs):
         """Store a report and, unless they are None, its repair notes."""
-        self._store(root, report)
-        if repairs is None:
-            return
-        key = f"{self.language}_syntax_repairs:{root}"
-        self._save(key, repairs)
+        previous_report, previous_repairs = self._snapshot(root)
+        report_key, repairs_key = self._state_keys(root)
+        repairs = previous_repairs if repairs is None else tuple(repairs)
+        # A context that cannot get the lock must see both new values before either write.
+        self._snapshots[root] = report, repairs
+        retry = root in self._unsaved
+        self._unsaved.add(root)
+        if retry or report != previous_report:
+            self._save(report_key, report)
+        if retry or repairs != previous_repairs:
+            self._save(repairs_key, list(repairs))
+        self._unsaved.remove(root)
 
     def _start_check(self, root, timing):
         """Check what the block changed in a background thread; `_settle` stores it."""
-        report = self._report(root)
+        report, _ = self._snapshot(root)
         tree = self._tree(root, timing)
         tree.read_moved(self.covers)
         job = {"root": root, "result": None, "logs": [], "timing": None}
@@ -422,39 +436,8 @@ class SyntaxGuard:
             self._keep(job["root"], *job["result"])
         return True
 
-    def _prewarm(self, root, timing):
-        """List `root` here and build its tree in a background thread."""
-        key = str(root)
-        tree = self._trees.get(key)
-        if key in self._building or (
-            tree is not None and time.monotonic() - tree.listed_at <= REFRESH_S
-        ):
-            return
-        with timing.wait("listing"):
-            files = _listing(root)
-        logs = []
-
-        def build():
-            try:
-                self._trees[key] = _Tree(root, files, self.covers, tree)
-            except Exception as error:
-                logs.append(error)
-
-        thread = threading.Thread(
-            target=build, name=f"vis-{self.language}-syntax-listing", daemon=True
-        )
-        self._building[key] = (thread, logs)
-        thread.start()
-
     def _tree(self, root, timing):
-        """The listed files under `root`, listed again when the listing is old."""
-        building = self._building.pop(str(root), None)
-        if building is not None:
-            thread, logs = building
-            with timing.wait("tree"):
-                thread.join()
-            for error in logs:
-                self._log("listing", error)
+        """List and build the tree on the hook thread, where the host can run Git."""
         tree = self._trees.get(str(root))
         if tree is None or time.monotonic() - tree.listed_at > REFRESH_S:
             with timing.wait("listing"):
@@ -462,21 +445,25 @@ class SyntaxGuard:
             self._trees[str(root)] = tree
         return tree
 
-    def _state_key(self, root):
-        return f"{self.key}:{root}"
+    def _state_keys(self, root):
+        return f"{self.key}:{root}", f"{self.language}_syntax_repairs:{root}"
+
+    def _snapshot(self, root):
+        """Load the durable report and repairs once per root, under the hook lock."""
+        snapshot = self._snapshots.get(root)
+        if snapshot is None:
+            report_key, repairs_key = self._state_keys(root)
+            snapshot = (
+                dict(self._read_state(report_key) or {}),
+                tuple(self._read_state(repairs_key) or ()),
+            )
+            self._snapshots[root] = snapshot
+        return snapshot
 
     def _read_state(self, key, default=None):
         if self._state is None:
             return vis_state.get(key, default)
         return self._state.get(key, default)
-
-    def _report(self, root):
-        report = self._read_state(self._state_key(root))
-        return dict(report) if report else {}
-
-    def _store(self, root, report):
-        key = self._state_key(root)
-        self._save(key, report)
 
     def _save(self, key, value):
         if self._state is None:

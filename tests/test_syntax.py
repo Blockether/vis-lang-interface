@@ -304,14 +304,159 @@ def background(tmp_path, parser):
     )
 
 
-def test_the_first_context_builds_the_tree_in_the_background(background, tmp_path):
-    # vis#396: the first block waited for the listing; now the context starts it.
-    written(tmp_path, "src/core.lisp", "(a)")
+def test_the_first_block_has_a_tree_before_it_can_write(background, tmp_path):
+    # vis#396: take the baseline before the block and check its writes after it.
+    source = written(tmp_path, "src/core.lisp", "(a)")
     assert background.ctx() == {}
-    assert str(tmp_path) in background._building
     background.before_block(block())
-    assert background._building == {}
-    assert str(tmp_path / "src/core.lisp") in background._trees[str(tmp_path)].seen
+    assert str(source) in background._trees[str(tmp_path)].seen
+
+
+def test_context_never_lists_the_workspace(background, tmp_path, monkeypatch):
+    listed = []
+    monkeypatch.setattr(syntax, "_listing", lambda root: listed.append(root) or [])
+
+    assert background.ctx() == {}
+    assert listed == []
+    background.before_block(block())
+    assert listed == [tmp_path]
+
+    monkeypatch.setattr(syntax, "REFRESH_S", -1.0)
+    assert background.ctx() == {}
+    assert listed == [tmp_path]
+    background.before_block(block())
+    assert listed == [tmp_path, tmp_path]
+
+
+def test_context_loads_host_state_only_once_per_root(tmp_path, parser, monkeypatch):
+    root = tmp_path
+    report_key = f"lisp_syntax_errors:{root}"
+    repairs_key = f"lisp_syntax_repairs:{root}"
+    state = {
+        report_key: {"broken.lisp": {"line": 1, "column": 1, "message": "EOF"}},
+        repairs_key: ["fixed.lisp: repaired"],
+    }
+    reads = []
+
+    def read(key, default=None):
+        reads.append(key)
+        return state.get(key, default)
+
+    monkeypatch.setattr(syntax.vis_state, "get", read)
+    guard = SyntaxGuard("lisp", (".lisp",), parser, workspace_root=lambda: root)
+    expected = {
+        "lisp_syntax_errors": ["broken.lisp:1:1: EOF"],
+        "lisp_syntax_repairs": ["fixed.lisp: repaired"],
+    }
+    assert guard.ctx() == expected
+    assert guard.ctx() == expected
+    assert reads == [report_key, repairs_key]
+
+    root = tmp_path / "other"
+    assert guard.ctx() == {}
+    assert guard.ctx() == {}
+    assert reads == [
+        report_key,
+        repairs_key,
+        f"lisp_syntax_errors:{root}",
+        f"lisp_syntax_repairs:{root}",
+    ]
+
+
+def test_context_returns_the_mirror_while_the_hook_lock_is_held(guard, tmp_path):
+    guard.before_block(block())
+    written(tmp_path, "a.lisp", "(")
+    guard.after_edit(block())
+    expected = {"lisp_syntax_errors": ["a.lisp:1:1: EOF while reading"]}
+    assert guard.ctx() == expected
+
+    result = []
+    thread = threading.Thread(target=lambda: result.append(guard.ctx()))
+    try:
+        with guard._lock:
+            thread.start()
+            thread.join(syntax.CONTEXT_WAIT_S + 0.3)
+            assert not thread.is_alive()
+    finally:
+        thread.join(2)
+    assert result == [
+        {
+            **expected,
+            "lisp_syntax_check": "running: the errors are from before the last Python block",
+        }
+    ]
+
+
+def test_context_sees_new_report_while_repairs_are_being_saved(
+    guard, tmp_path, monkeypatch
+):
+    report_key = f"lisp_syntax_errors:{tmp_path}"
+    repairs_key = f"lisp_syntax_repairs:{tmp_path}"
+    guard._state[report_key] = {"old.lisp": {"message": "old error"}}
+    guard._state[repairs_key] = ["old repair"]
+    assert guard.ctx()["lisp_syntax_repairs"] == ["old repair"]
+
+    report = {"new.lisp": {"message": "new error"}}
+    saving_repairs, release = threading.Event(), threading.Event()
+    save = guard._save
+
+    def slow_save(key, value):
+        if key == repairs_key:
+            saving_repairs.set()
+            assert release.wait(5)
+        save(key, value)
+
+    def write():
+        with guard._lock:
+            guard._keep(tmp_path, report, ["new repair"])
+
+    monkeypatch.setattr(guard, "_save", slow_save)
+    thread = threading.Thread(target=write)
+    thread.start()
+    try:
+        assert saving_repairs.wait(2)
+        assert guard._state[report_key] == report
+        assert guard._state[repairs_key] == ["old repair"]
+        assert guard.ctx() == {
+            "lisp_syntax_errors": ["new.lisp:0:0: new error"],
+            "lisp_syntax_repairs": ["new repair"],
+            "lisp_syntax_check": "running: the errors are from before the last Python block",
+        }
+    finally:
+        release.set()
+        thread.join(2)
+    assert not thread.is_alive()
+    assert guard._state[repairs_key] == ["new repair"]
+
+
+def test_a_failed_state_write_is_retried_without_reverting_the_mirror(
+    guard, tmp_path, monkeypatch
+):
+    report_key = f"lisp_syntax_errors:{tmp_path}"
+    repairs_key = f"lisp_syntax_repairs:{tmp_path}"
+    report = {"a.lisp": {"message": "EOF"}}
+    repairs = ["repair note"]
+    save = guard._save
+
+    def fail_repairs(key, value):
+        if key == repairs_key:
+            raise RuntimeError("write failed")
+        save(key, value)
+
+    with guard._lock:
+        monkeypatch.setattr(guard, "_save", fail_repairs)
+        with pytest.raises(RuntimeError, match="write failed"):
+            guard._keep(tmp_path, report, repairs)
+    assert guard.ctx() == {
+        "lisp_syntax_errors": ["a.lisp:0:0: EOF"],
+        "lisp_syntax_repairs": repairs,
+    }
+    assert guard._state.get(repairs_key) is None
+
+    with guard._lock:
+        monkeypatch.setattr(guard, "_save", save)
+        guard._keep(tmp_path, report, repairs)
+    assert guard._state == {report_key: report, repairs_key: repairs}
 
 
 def test_a_block_is_checked_in_the_background_and_reported_next(
