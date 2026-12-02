@@ -1,6 +1,6 @@
 """Running a language toolchain as a child process.
 
-Everything a language extension starts goes through `Shell(..., is_jailed=True)`. So the
+Everything a language extension starts goes through `Bash(..., is_jailed=True)`. So the
 confinement that the person running Vis turned on covers the toolchain as much
 as the model's own shell. A jailed toolchain still reaches the package indexes
 it needs. Maven, Clojars and PyPI answer through the egress proxy.
@@ -25,7 +25,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, TypedDict
+from typing import Annotated, Any, TypedDict
 
 from blockether import vis
 
@@ -152,14 +152,22 @@ def tool_path(program, hint=""):
     return found
 
 
+def bash_entity() -> Any:
+    """The SDK entity that starts jailed children.
+
+    Vis 0.8.11 renamed `Shell` to `Bash`. Older hosts have only `Shell`.
+    """
+    return getattr(vis, "Bash", None) or vis.Shell
+
+
 def shell_call(command, **options):
     """Start a child in the Vis jail. A refusal must not retry without it."""
-    return vis.Shell(command, is_jailed=True, **options)
+    return bash_entity()(command, is_jailed=True, **options)
 
 
 def attach_shell(shell_id):
     """Get the live shell without starting a child under this id."""
-    return vis.Shell.attach(shell_id, is_jailed=True)
+    return bash_entity().attach(shell_id, is_jailed=True)
 
 
 def call_env():

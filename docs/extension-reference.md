@@ -138,7 +138,7 @@ Keep language parsing and repair algorithms in the language extension, not this 
 
 ## Everything a language tool starts runs in the jail
 
-`process.run` and `runtime.start` spawn through `Shell(..., is_jailed=True)`, so whatever confinement the
+`process.run` and `runtime.start` spawn through `Bash(..., is_jailed=True)` (`Shell` before Vis 0.8.11), so whatever confinement the
 person running Vis turned on covers the toolchain as much as the model's own shell. A jailed
 toolchain still reaches the package indexes it needs: Maven, Clojars and PyPI answer through the
 egress proxy.

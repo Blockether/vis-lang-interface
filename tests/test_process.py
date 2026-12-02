@@ -9,6 +9,7 @@ from blockether import vis
 from vis_lang_interface import ToolMissing, ToolTimeout, process
 
 _host_start = process.shell_call
+_host_attach = process.attach_shell
 
 
 def test_run_captures_output_and_status():
@@ -191,11 +192,39 @@ def test_a_jail_refusal_does_not_retry(monkeypatch):
         attempts.append(is_jailed)
         raise vis.errors.PermissionDenied("Shell is not allowed")
 
-    monkeypatch.setattr(vis, "Shell", refuse)
+    monkeypatch.setattr(process, "bash_entity", lambda: refuse)
     monkeypatch.setattr(process, "shell_call", _host_start)
     with pytest.raises(vis.errors.PermissionDenied):
         process.spawn("true")
     assert attempts == [True]
+
+
+def test_children_start_through_bash_on_hosts_without_shell(monkeypatch):
+    """Vis 0.8.11 renamed `Shell` to `Bash`. A tool must still start there."""
+    calls = []
+
+    class Bash:
+        def __init__(self, command, **options):
+            calls.append(("start", command, options))
+
+        @classmethod
+        def attach(cls, shell_id, **options):
+            calls.append(("attach", shell_id, options))
+
+    monkeypatch.setattr(process, "vis", SimpleNamespace(Bash=Bash))
+    _host_start("ruff --version", wait=5)
+    _host_attach("ruff-1")
+    assert calls == [
+        ("start", "ruff --version", {"is_jailed": True, "wait": 5}),
+        ("attach", "ruff-1", {"is_jailed": True}),
+    ]
+
+
+def test_children_start_through_shell_on_hosts_before_bash(monkeypatch):
+    """A host before Vis 0.8.11 has only `Shell`."""
+    shell = object()
+    monkeypatch.setattr(process, "vis", SimpleNamespace(Shell=shell))
+    assert process.bash_entity() is shell
 
 
 def _recorded(monkeypatch):
