@@ -5,5 +5,5 @@ from blockether.vis import Extension
 extension = Extension(
     name="vis-lang-interface",
     description="The shared contract for Vis language extensions.",
-    version="5.1.1",
+    version="5.2.0",
 )
