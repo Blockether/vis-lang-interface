@@ -11,6 +11,7 @@ a summary repeats it. Build a render callback with `renderer` and give it to
 from __future__ import annotations
 
 import posixpath
+import re
 import shlex
 import textwrap
 from dataclasses import fields
@@ -31,6 +32,30 @@ MAX_LINE = 200
 _REPORTS_VERDICT = "verdict" in {
     field.name for field in fields(_activity.ActivityPresentation)
 }
+
+
+# Vis hosts before the shared tally and compare blocks show the plain form.
+_RICH = hasattr(_activity, "ActivityTally") and hasattr(_activity, "ActivityCompare")
+_TRAIL = "trail" in {field.name for field in fields(_activity.ActivitySection)}
+_LANGUAGES = {"clojure", "python", "javascript", "typescript"}
+_VALUE_LABEL = re.compile(
+    r"^(expected|actual|received|form|diff)[ \t]*:[ \t]?(.*)$", re.I
+)
+# After the values, Lazytest names its diff parts with a heading line of its own.
+_VALUE_HEADING = re.compile(r"^([A-Z][A-Za-z ]{1,40}):$")
+_VALUE_TONES = {
+    "expected": "ok",
+    "actual": "error",
+    "received": "error",
+    "only in first argument": "ok",
+    "only in second argument": "error",
+}
+_MAX_TRAIL = 8
+
+
+def _sdk(name):
+    """The SDK class `name`, read by name: hosts before it do not reach this call."""
+    return getattr(_activity, name)
 
 
 def _files(count):
@@ -282,22 +307,101 @@ def _test_counts(result):
     return said or "no tests ran"
 
 
-def _failure_section(failure):
+def _values(message):
+    """The lines of `message` before its first label, and each labelled value.
+
+    A runner writes the values of a failed check as `Expected: ...` and
+    `Actual: ...` lines. A line without a label continues the value above it.
+    """
+    before, rows = [], []
+    for line in message.splitlines():
+        found = _VALUE_LABEL.match(line.strip())
+        heading = rows and _VALUE_HEADING.match(line.strip())
+        if found:
+            rows.append((found[1].lower(), [found[2]]))
+        elif heading:
+            rows.append((heading[1].lower(), []))
+        elif rows:
+            rows[-1][1].append(line)
+        else:
+            before.append(line)
+    values = [
+        (label, textwrap.dedent("\n".join(lines)).strip("\n").rstrip())
+        for label, lines in rows
+    ]
+    return "\n".join(before).strip(), [(label, text) for label, text in values if text]
+
+
+def _named(test):
+    """The headline and the trail of nested test name `test`.
+
+    The headline is the case itself. The outer descriptions go to the trail,
+    which a host shows dim and cuts first.
+    """
+    parts = [part.strip() for part in test.split(" › ") if part.strip()]
+    if not _TRAIL or len(parts) < 2:
+        return _tail(test), ()
+    trail = tuple(_line(part, 128) for part in parts[:-1])[-_MAX_TRAIL:]
+    return _tail(parts[-1]), trail
+
+
+MAX_REASON = 80
+
+
+def _rich_details(message, language):
+    """The reason of one failure for its summary, and its blocks.
+
+    A runner can put any text first, such as a whole result map. When labelled
+    values follow and the first line is no short reason, the first value is the
+    reason and the first line is shown whole, as code.
+    """
+    before, values = _values(message)
+    reason, _, rest = before.partition("\n")
+    if values and (not reason.strip() or len(_flat(reason)) > MAX_REASON):
+        label, text = values[0]
+        said, rest = f"{label.capitalize()}: {text.partition(chr(10))[0]}", before
+    else:
+        said = reason
+    content = []
+    if rest.strip():
+        content.append(_activity.ActivityCode(_clip(textwrap.dedent(rest)), language))
+    if values:
+        rows = tuple(
+            _sdk("ActivityCompareRow")(
+                label, _clip(text), _VALUE_TONES.get(label, "idle"), language
+            )
+            for label, text in values[:16]
+        )
+        content.append(_sdk("ActivityCompare")(rows))
+    return said.strip(), tuple(content)
+
+
+def _failure_section(failure, language=None):
     """One failing test: its file and why on one line, the details behind it.
 
     The first line of the message is the reason, and it already sits in the
     summary. So the section holds only what follows it, such as the expected and
-    actual values. A reason too long for the summary is shown whole.
+    actual values. A reason too long for the summary is shown whole. Hosts with
+    compare blocks show the values side by side, under their labels.
     """
     message = textwrap.dedent(failure.message).strip()
     reason, _, details = message.partition("\n")
+    rich = ()
+    if _RICH:
+        reason, rich = _rich_details(message, language)
     # The row is narrow, and the file name is the part of a path that a reader
     # needs there. The whole path stays one press away, in the details.
     location = _location(failure.path, failure.line)
     named = _location(posixpath.basename(failure.path), failure.line)
     said = " · ".join(part for part in (named, reason.strip()) if part)
     summary = _line(said)
-    if summary != _flat(said):
+    if _RICH:
+        # A cut reason without values is shown whole; values show it themselves.
+        long = summary != _flat(said) and not any(
+            isinstance(block, _sdk("ActivityCompare")) for block in rich
+        )
+        content = (_activity.ActivityCode(_clip(message), language),) if long else rich
+    elif summary != _flat(said):
         content = (_activity.ActivityCode(_clip(message)),)
     elif details.strip():
         content = (_activity.ActivityCode(_clip(textwrap.dedent(details))),)
@@ -305,8 +409,30 @@ def _failure_section(failure):
         content = ()
     if location != named:
         content = (_activity.ActivityText(location), *content)
-    headline = _tail(failure.test) or _line(failure.path) or "Unnamed test"
+    headline, trail = _named(failure.test)
+    headline = headline or _line(failure.path) or "Unnamed test"
+    if trail:
+        return _sdk("ActivitySection")(
+            headline, summary or "no message", content, trail=trail
+        )
     return _activity.ActivitySection(headline, summary or "no message", content)
+
+
+def _counts_tally(result):
+    """The counts of a run as one tally bar, or nothing when no test ran."""
+    segments = tuple(
+        _sdk("ActivityTallySegment")(word, count, tone)
+        for count, word, tone in (
+            (result.passed, "passed", "ok"),
+            (result.failed, "failed", "error"),
+            (result.skipped, "skipped", "idle"),
+        )
+        if count
+    )
+    if not segments:
+        return ()
+    total = result.total if result.total >= sum(s.count for s in segments) else None
+    return (_sdk("ActivityTally")(segments, total),)
 
 
 def _coverage_said(coverage):
@@ -378,10 +504,14 @@ def test_presentation(label, result):
     A run with coverage adds the share to the summary, a table of the least
     covered files, and one section for each file with the places that never ran.
     """
-    summary = f"{_test_counts(result)} in {result.duration_ms / 1000:.1f} s"
+    # The host shows the time of each activity, so the summary does not repeat it.
+    summary = _test_counts(result)
     shown = result.failures[:MAX_SECTIONS]
-    sections = tuple(_failure_section(failure) for failure in shown)
-    content = []
+    language = result.language if result.language in _LANGUAGES else None
+    sections = tuple(_failure_section(failure, language) for failure in shown)
+    content: list[_activity.ActivityBlock] = (
+        list(_counts_tally(result)) if _RICH else []
+    )
     if len(shown) < len(result.failures):
         note = (
             f"Showing the first {len(shown)} of {len(result.failures)} failing tests."

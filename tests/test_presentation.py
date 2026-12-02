@@ -1,5 +1,7 @@
 """Every language binding renders the same states the same way."""
 
+from typing import Any
+
 import pytest
 from blockether.vis import activity as _activity
 
@@ -214,7 +216,9 @@ def test_format_and_lint_show_the_command_and_who_chose_it():
     assert len(formatted.content) == 2
 
 
-def test_each_failing_test_is_its_own_section():
+def test_each_failing_test_is_its_own_section(monkeypatch):
+    monkeypatch.setattr(presentation, "_RICH", False)
+    monkeypatch.setattr(presentation, "_TRAIL", False)
     result = TestResult.of(
         "python",
         total=3,
@@ -234,7 +238,7 @@ def test_each_failing_test_is_its_own_section():
         output="F.F\n2 failed, 1 passed in 1.50s",
     )
     shown = presentation.test_presentation("Run Python tests", result)
-    assert shown.summary == "2 failed, 1 passed in 1.5 s"
+    assert shown.summary == "2 failed, 1 passed"
     assert shown.content == ()
     add, div = shown.sections
     assert (add.headline, add.summary, add.content) == (
@@ -258,16 +262,29 @@ def test_a_passing_run_shows_only_its_counts():
         output="..s\n2 passed, 1 skipped in 0.01s",
     )
     shown = presentation.test_presentation("Run Python tests", result)
-    assert shown.summary == "2 passed, 1 skipped in 0.0 s"
-    assert (shown.content, shown.sections) == ((), ())
+    assert shown.summary == "2 passed, 1 skipped"
+    assert shown.sections == ()
+    if presentation._RICH:
+        tally: Any = shown.content[0]
+        assert len(shown.content) == 1
+        assert isinstance(tally, _activity_block("ActivityTally"))
+        assert [(one.label, one.count, one.tone) for one in tally.segments] == [
+            ("passed", 2, "ok"),
+            ("skipped", 1, "idle"),
+        ]
+        assert tally.total == 3
+    else:
+        assert shown.content == ()
     nothing = TestResult.of(
         "python", total=0, passed=0, failed=0, skipped=0, duration_ms=0
     )
     shown = presentation.test_presentation("Run Python tests", nothing)
-    assert shown.summary == "no tests ran in 0.0 s"
+    assert shown.summary == "no tests ran"
 
 
-def test_a_failed_run_without_named_failures_shows_its_output():
+def test_a_failed_run_without_named_failures_shows_its_output(monkeypatch):
+    monkeypatch.setattr(presentation, "_RICH", False)
+    monkeypatch.setattr(presentation, "_TRAIL", False)
     result = TestResult.of(
         "clojure",
         total=1,
@@ -278,7 +295,7 @@ def test_a_failed_run_without_named_failures_shows_its_output():
         output="Syntax error compiling at (app/core.clj:3:1).",
     )
     shown = presentation.test_presentation("Run Clojure tests", result)
-    assert shown.summary == "1 failed in 0.9 s"
+    assert shown.summary == "1 failed"
     assert shown.sections == ()
     assert (
         _text(shown.content[0]).text == "Syntax error compiling at (app/core.clj:3:1)."
@@ -286,6 +303,8 @@ def test_a_failed_run_without_named_failures_shows_its_output():
 
 
 def test_failing_test_cuts_are_labelled(monkeypatch):
+    monkeypatch.setattr(presentation, "_RICH", False)
+    monkeypatch.setattr(presentation, "_TRAIL", False)
     monkeypatch.setattr(presentation, "MAX_SECTIONS", 1)
     failures = [TestFailure(f"test_{n}", "t.py", n, "boom") for n in (1, 2)]
     result = TestResult.of(
@@ -302,7 +321,9 @@ def test_failing_test_cuts_are_labelled(monkeypatch):
     assert _text(shown.content[0]).text == "Showing the first 1 of 2 failing tests."
 
 
-def test_a_long_failure_stays_one_line_with_the_whole_message_behind_it():
+def test_a_long_failure_stays_one_line_with_the_whole_message_behind_it(monkeypatch):
+    monkeypatch.setattr(presentation, "_RICH", False)
+    monkeypatch.setattr(presentation, "_TRAIL", False)
     message = "expected " + "测" * 400
     result = TestResult.of(
         "python",
@@ -320,7 +341,9 @@ def test_a_long_failure_stays_one_line_with_the_whole_message_behind_it():
     assert _text(section.content[0]).text == message
 
 
-def test_a_long_nested_test_name_keeps_its_own_case():
+def test_a_long_nested_test_name_keeps_its_own_case(monkeypatch):
+    monkeypatch.setattr(presentation, "_RICH", False)
+    monkeypatch.setattr(presentation, "_TRAIL", False)
     name = " › ".join(["an outer description " * 12, "keeps the case that failed"])
     result = TestResult.of(
         "clojure",
@@ -343,7 +366,9 @@ def test_a_long_nested_test_name_keeps_its_own_case():
 
 # User report 2026-10-29: the whole test path filled a phone row, so the reason
 # why the test failed never showed.
-def test_a_failure_row_names_its_file_and_keeps_the_path_behind_it():
+def test_a_failure_row_names_its_file_and_keeps_the_path_behind_it(monkeypatch):
+    monkeypatch.setattr(presentation, "_RICH", False)
+    monkeypatch.setattr(presentation, "_TRAIL", False)
     result = TestResult.of(
         "clojure",
         total=1,
@@ -593,7 +618,7 @@ def test_checks_tell_vis_whether_they_passed():
 def test_checks_render_on_hosts_without_verdicts(monkeypatch):
     monkeypatch.setattr(presentation, "_REPORTS_VERDICT", False)
     shown = _tests(1)
-    assert shown.summary == "1 failed, 1 passed in 0.0 s"
+    assert shown.summary == "1 failed, 1 passed"
     assert "verdict" not in shown.to_wire()
 
 
@@ -611,7 +636,9 @@ def _covered_run(coverage, failures=()):
     )
 
 
-def test_coverage_shows_the_share_the_least_covered_files_and_the_gaps():
+def test_coverage_shows_the_share_the_least_covered_files_and_the_gaps(monkeypatch):
+    monkeypatch.setattr(presentation, "_RICH", False)
+    monkeypatch.setattr(presentation, "_TRAIL", False)
     gap = CoverageGap(7, 7, "branch", '`if` else: (throw (ex-info "bad" {}))')
     coverage = CoverageResult.of(
         "clojure",
@@ -630,10 +657,7 @@ def test_coverage_shows_the_share_the_least_covered_files_and_the_gaps():
         report="target/coverage/clofidence.json",
     )
     shown = presentation.test_presentation("Run Clojure tests", _covered_run(coverage))
-    assert (
-        shown.summary
-        == "3 passed in 0.0 s · 37.5% of 8 expressions, 33.3% of 3 branches"
-    )
+    assert shown.summary == "3 passed · 37.5% of 8 expressions, 33.3% of 3 branches"
     table = _table(shown.content[0])
     assert table.columns == ("File", "Covered", "Expressions", "Branches")
     assert table.rows[0] == ("app/b.clj", "0.0%", "0/4", "0/2")
@@ -646,13 +670,15 @@ def test_coverage_shows_the_share_the_least_covered_files_and_the_gaps():
     assert shown.verdict == "passed"
 
 
-def test_coverage_without_branches_or_measured_points_and_a_failed_run():
+def test_coverage_without_branches_or_measured_points_and_a_failed_run(monkeypatch):
+    monkeypatch.setattr(presentation, "_RICH", False)
+    monkeypatch.setattr(presentation, "_TRAIL", False)
     coverage = CoverageResult.of("clojure", "expressions", [])
     failure = TestFailure("adds", "a_test.clj", 3, "boom")
     shown = presentation.test_presentation(
         "Run Clojure tests", _covered_run(coverage, [failure])
     )
-    assert shown.summary == "1 failed, 2 passed in 0.0 s · no expressions measured"
+    assert shown.summary == "1 failed, 2 passed · no expressions measured"
     assert shown.content == ()
     assert [section.headline for section in shown.sections] == ["adds"]
     lines = CoverageResult.of("python", "lines", [FileCoverage("a.py", 1, 2)])
@@ -660,3 +686,91 @@ def test_coverage_without_branches_or_measured_points_and_a_failed_run():
     assert one.summary.endswith(" · 50.0% of 2 lines")
     assert _table(one.content[0]).columns == ("File", "Covered", "Lines")
     assert one.sections == ()
+
+
+def _any(value) -> Any:
+    return value
+
+
+def _activity_block(name):
+    return getattr(_activity, name)
+
+
+_rich = pytest.mark.skipif(
+    not (presentation._RICH and presentation._TRAIL),
+    reason="this Vis SDK predates the tally, compare and trail blocks",
+)
+
+
+# User report 2026-11-02: a Clojure failure showed the end of a long test name as the
+# headline, and the whole result map of the check in the summary and the body.
+@_rich
+def test_a_failure_shows_its_case_its_trail_and_its_values_apart():
+    result_map = "{:status :error, " + ":tokens 3 " * 40 + "}"
+    name = "runtime-test › runs a Fake turn › then restores its committed files"
+    result = TestResult.of(
+        "clojure",
+        total=44,
+        passed=41,
+        failed=1,
+        skipped=0,
+        duration_ms=14200,
+        failures=[
+            TestFailure(
+                name,
+                "test/com/blockether/vis/internal/session/runtime_test.clj",
+                82,
+                f"{result_map}\nExpected: (= :ok (:status result))\nActual: false",
+            )
+        ],
+    )
+    shown = presentation.test_presentation("Run Clojure tests", result)
+    assert shown.summary == "1 failed, 41 passed"
+    (tally,) = shown.content
+    tally = _any(tally)
+    assert isinstance(tally, _activity_block("ActivityTally"))
+    assert tally.total == 44
+    (section,) = shown.sections
+    section = _any(section)
+    assert section.headline == "then restores its committed files"
+    assert section.trail == ("runtime-test", "runs a Fake turn")
+    assert section.summary == "runtime_test.clj:82 · Expected: (= :ok (:status result))"
+    path, reason, values = section.content
+    values = _any(values)
+    assert _text(path).text.endswith("runtime_test.clj:82")
+    assert (_code(reason).text, _code(reason).language) == (result_map, "clojure")
+    assert isinstance(values, _activity_block("ActivityCompare"))
+    assert [(row.label, row.text, row.tone, row.language) for row in values.rows] == [
+        ("expected", "(= :ok (:status result))", "ok", "clojure"),
+        ("actual", "false", "error", "clojure"),
+    ]
+
+
+@_rich
+def test_a_short_reason_stays_in_the_summary_only():
+    failure = TestFailure(
+        "test_add",
+        "test_math.py",
+        12,
+        "values differ\nexpected: 2\nreceived: 1\n  (int)",
+    )
+    result = TestResult.of(
+        "python",
+        total=1,
+        passed=0,
+        failed=1,
+        skipped=0,
+        duration_ms=5,
+        failures=[failure],
+    )
+    (section,) = presentation.test_presentation("Run Python tests", result).sections
+    section = _any(section)
+    assert (section.headline, section.trail) == ("test_add", ())
+    assert section.summary == "test_math.py:12 · values differ"
+    (values,) = section.content
+    values = _any(values)
+    assert isinstance(values, _activity_block("ActivityCompare"))
+    assert [(row.label, row.text, row.tone) for row in values.rows] == [
+        ("expected", "2", "ok"),
+        ("received", "1\n  (int)", "error"),
+    ]
