@@ -15,6 +15,25 @@ dependencies = [
 ]
 ```
 
+## Runtimes
+
+Vis loads the package for the runtime that you select. The package adds no tools.
+When you build a Babashka extension, add a dependency on this repository in
+`babashka/bb.edn`:
+
+```clojure
+{:deps {com.blockether/vis-lang-interface
+        {:git/url "https://github.com/Blockether/vis-lang-interface.git"
+         :git/sha "<full commit SHA>"
+         :deps/root "babashka"}}}
+```
+
+Import `vis-lang-interface.results` to build shared result maps. Import
+`vis-lang-interface.project` and `vis-lang-interface.changes` to select files
+and count changes. The `process` and `runtime` namespaces require jailed
+process services in the Vis SDK. They report an error if Vis does not supply
+these services. They do not use Vis Python.
+
 ## Use
 
 Run the project's language tools and return the shared result types. This package supplies no
@@ -38,5 +57,11 @@ and [vis-lang-python](https://github.com/Blockether/vis-lang-python).
 ## Development
 
 ```bash
-vis-agent python -m pytest tests -q
+vis-agent python --shared -m pytest tests -q
+(cd babashka && bb test)
 ```
+
+Install Babashka to compare JSON results from both runtimes. Set
+`VIS_CONTRACT_SCHEMA_DIR` to `packages/vis-contract/resources/vis-contract/schema`
+in your Vis checkout to check the package and result schemas. These checks
+also need `jsonschema` in your test environment.
