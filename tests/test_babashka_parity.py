@@ -4,28 +4,15 @@ import json
 import os
 import shutil
 import subprocess
-from dataclasses import fields, is_dataclass
 from pathlib import Path
 
 import pytest
+from blockether.vis._records import encode_plain
 
 from vis_lang_interface import changes
 from vis_lang_interface import results as r
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _wire(data):
-    if is_dataclass(data):
-        names = [field.name for field in fields(data)]
-        if isinstance(data, (r.FileCoverage, r.CoverageResult)):
-            names += ["percent", "branch_percent"]
-        return {key: _wire(getattr(data, key)) for key in names}
-    if isinstance(data, dict):
-        return {key: _wire(value) for key, value in data.items()}
-    if isinstance(data, (list, tuple)):
-        return [_wire(value) for value in data]
-    return data
 
 
 def _records(args):
@@ -83,7 +70,7 @@ def test_result_parity():
     if not bb:
         pytest.skip("Install Babashka to test both runtimes.")
     fixture = json.loads((ROOT / "tests/fixtures/parity.json").read_text())
-    expected = _wire(
+    expected = encode_plain(
         {
             "results": _records(fixture["results"]),
             "line_changes": [
@@ -103,7 +90,11 @@ def test_result_parity():
         text=True,
         timeout=30,
     )
-    assert json.loads(child.stdout) == expected
+    actual = json.loads(child.stdout)
+    assert actual["line_changes"] == expected["line_changes"]
+    assert actual["results"].keys() == expected["results"].keys()
+    for key, result in expected["results"].items():
+        assert actual["results"][key] == result, key
 
 
 def test_record_schemas():
@@ -111,7 +102,7 @@ def test_record_schemas():
     jsonschema = pytest.importorskip("jsonschema")
     schema = json.loads((directory / "language-result.json").read_text())
     fixture = json.loads((ROOT / "tests/fixtures/parity.json").read_text())
-    for key, value in _wire(_records(fixture["results"])).items():
+    for key, value in encode_plain(_records(fixture["results"])).items():
         jsonschema.Draft202012Validator(
             {"$defs": schema["$defs"], "$ref": f"#/$defs/{key}"}
         ).validate(value)

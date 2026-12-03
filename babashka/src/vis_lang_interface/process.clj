@@ -14,10 +14,11 @@
     (throw (ex-info "Give a command argument vector." {})))
   (str/join " " (map shell-word argv)))
 
-(defn ^:no-doc shell! [line {:keys [cwd dir env read-write shell-id timeout-secs]}]
+(defn ^:no-doc shell! [line {:keys [cwd dir env read-only read-write shell-id timeout-secs]}]
   ((host/api 'shell!) line
    (cond-> {:cwd (str (project/absolute-path (or dir cwd (host/workspace-root))))}
      env (assoc :env env)
+     (seq read-only) (assoc :read-only (mapv (comp str project/absolute-path) read-only))
      (seq read-write) (assoc :read-write (mapv (comp str project/absolute-path) read-write))
      shell-id (assoc :shell-id (str shell-id))
      (some? timeout-secs) (assoc :timeout-secs timeout-secs))))

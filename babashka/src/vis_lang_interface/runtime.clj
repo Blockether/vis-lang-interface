@@ -61,7 +61,7 @@
 (defn start
   "Start a jailed runtime. Keep its handle between calls in the same worker."
   ([argv] (start argv {}))
-  ([argv {:keys [idle-s env read-write shell-id] :or {idle-s idle-limit-s} :as opts}]
+  ([argv {:keys [idle-s env read-only read-write shell-id] :or {idle-s idle-limit-s} :as opts}]
    (when (and shell-id ((host/api 'shell-attach) (str shell-id)))
      (throw (ex-info "A runtime uses this shell ID. Keep its original handle or stop it first." {})))
    (doseq [op '[shell! shell-wait shell-cancel!]] (host/api op))
@@ -70,7 +70,7 @@
          dir (fs/create-temp-dir {:dir (str ((host/api 'state-dir))) :prefix "vis-lang-runtime-"})
          requests (fs/path dir "requests"), answers (fs/path dir "answers")
          input-holder (volatile! nil), answer-stream (volatile! nil), started (volatile! nil)
-         launch {:cwd cwd, :read-write (conj (vec read-write) dir)}
+         launch {:cwd cwd, :read-only read-only, :read-write (conj (vec read-write) dir)}
          q process/shell-word]
      (try
        (let [setup (process/settled-shell!

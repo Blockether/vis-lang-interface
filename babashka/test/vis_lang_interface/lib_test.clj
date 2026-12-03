@@ -45,8 +45,14 @@
   (let [rows (parity/record-results (:results (parity/fixture)))]
     (is (= 13 (count rows)))
     (is (false? (:is-built (:build-result rows))))
-    (is (= 31.2 (:branch-percent (:file-coverage rows))))
-    (is (= 58.8 (:percent (:coverage-result rows))))
+    (doseq [row [(rows :file-coverage) (rows :coverage-result)]]
+      (is (not-any? #(contains? row %) [:percent :branch-percent])))
+    ;; Both shares round to 50.0. Python uses the larger total first.
+    (is (= ["big.py" "small.py"]
+           (->> (results/coverage-result
+                 {:files [{:path "small.py", :covered 101, :total 202}
+                          {:path "big.py", :covered 1251, :total 2501}]})
+                :files (mapv :path))))
     (is (= ["other.py" "sample.py"] (mapv :path (get-in rows [:coverage-result :files]))))
     (is (thrown-with-msg? Exception #"diagnostic level" (results/diagnostic {:level "fatal"})))))
 
@@ -91,10 +97,12 @@
 (deftest jailed-process
   (with-test-host
     (fn [root calls]
-      (let [work (fs/path root "src")]
+      (let [work (fs/path root "src")
+            grants [(str work)]]
         (fs/create-dir work)
         (let [argv ["/bin/sh" "-c" "cat; printf '%s' \"$1\" >&2; exit 4" "test" "'$; other"]
-              result (process/run argv {:cwd "src", :stdin "output\r\n🙂\n", :timeout-s 2})
+              result (process/run argv {:cwd "src", :stdin "output\r\n🙂\n", :timeout-s 2
+                                        :read-only [work]})
               [_ [_ opts]] (first (filter #(= :shell (first %)) @calls))]
           (is (= argv (:command result)))
           (is (= 4 (:exit-code result)))
@@ -103,8 +111,13 @@
           (is (= "'$; other" (:err result)))
           (is (= (str work) (:cwd opts)))
           (is (= 0 (:timeout-secs opts)))
+          (is (= grants (:read-only opts)))
           (is (str/starts-with? (first (:read-write opts)) (str root)))
           (is (not (fs/exists? (first (:read-write opts))))))
+        (let [spawned (process/spawn ["/bin/true"] {:read-only ["src"]})
+              [_ [_ opts]] (peek @calls)]
+          (is (= grants (:read-only opts)))
+          (is (some? (:id spawned))))
         (is (= root (process/temp-dir)))
         (is (fs/absolute? (process/tool-path "sh")))
         (is (thrown-with-msg? Exception #"Install sample"
@@ -119,8 +132,13 @@
       (let [loop-code (str "printf 'worker log\\n' >&2; "
                            "while IFS= read -r line; do "
                            "printf 'not a reply\\n{}\\n%s\\n' \"$line\"; done")
-            worker (runtime/start ["/bin/sh" "-c" loop-code] {:shell-id "known"})]
+            grants [(fs/path root "state")]
+            worker (runtime/start ["/bin/sh" "-c" loop-code]
+                                  {:shell-id "known", :read-only grants})]
         (try
+          (let [[_ [_ opts]] (last (filter #(= :shell (first %)) @calls))]
+            (is (= "known" (:shell-id opts)))
+            (is (= (mapv str grants) (:read-only opts))))
           (is (runtime/running? worker))
           (is (= (fs/path root "state") (fs/parent (:directory worker))))
           (is (thrown-with-msg? Exception #"uses this shell ID"

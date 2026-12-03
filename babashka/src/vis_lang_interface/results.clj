@@ -30,7 +30,7 @@
 (defn test-failure [fields] fields)
 (defn coverage-gap [fields] fields)
 
-(defn- percent [covered total]
+(defn- sort-percent [{:keys [covered total]}]
   (if (zero? total)
     0.0
     ;; Match Python round(x, 1): round the exact value of the binary double.
@@ -38,13 +38,12 @@
       (.doubleValue (.setScale (java.math.BigDecimal. (double value))
                                1 java.math.RoundingMode/HALF_EVEN)))))
 
-(defn- percentages [{:keys [covered total branches-covered branches-total] :as fields}]
-  (assoc fields :percent (percent covered total)
-                :branch-percent (when (pos? branches-total)
-                                  (percent branches-covered branches-total))))
+(defn- coverage-fields [fields]
+  ;; The Python serializer includes fields, not computed properties.
+  (dissoc fields :percent :branch-percent))
 
 (defn file-coverage [fields]
-  (percentages (merge {:branches-covered 0, :branches-total 0, :gaps []} fields)))
+  (merge {:branches-covered 0, :branches-total 0, :gaps []} (coverage-fields fields)))
 
 (defn coverage-result
   "Sort files by coverage and derive totals unless explicitly set."
@@ -52,9 +51,8 @@
   (let [rows (map file-coverage files)
         totals (into {} (map (fn [k] [k (reduce + (map k rows))]))
                      [:covered :total :branches-covered :branches-total])]
-    (percentages
-     (assoc (merge {:report ""} totals fields)
-            :files (vec (sort-by (juxt :percent (comp - :total) :path) rows))))))
+    (assoc (merge {:report ""} totals (coverage-fields fields))
+           :files (vec (sort-by (juxt sort-percent (comp - :total) :path) rows)))))
 
 (defn test-result
   "Set the test verdict from :failed unless explicitly set."
