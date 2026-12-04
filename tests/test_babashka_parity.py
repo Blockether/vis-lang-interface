@@ -54,8 +54,22 @@ def _schema_dir():
 def test_package_contract():
     directory = _schema_dir()
     jsonschema = pytest.importorskip("jsonschema")
-    schema = json.loads((directory / "extension.json").read_text())
-    validator = jsonschema.Draft202012Validator(schema)
+    referencing = pytest.importorskip("referencing")
+    from referencing.jsonschema import DRAFT202012
+
+    schemas = (json.loads(path.read_text()) for path in directory.glob("*.json"))
+    registry = referencing.Registry().with_resources(
+        (
+            schema["$id"],
+            referencing.Resource.from_contents(
+                schema, default_specification=DRAFT202012
+            ),
+        )
+        for schema in schemas
+        if "$id" in schema
+    )
+    schema = registry.contents("https://vis.blockether.com/schema/extension.json")
+    validator = jsonschema.Draft202012Validator(schema, registry=registry)
     contract = json.loads((ROOT / "vis-extension.json").read_text())
     validator.validate(contract)
     assert contract["tools"] == []
@@ -73,7 +87,8 @@ def test_result_parity():
         [
             bb,
             "-e",
-            '(assert (= [] (get-in (load-file "extension.bb") [:vis/extension :tools])))',
+            '(do (load-file "extension.bb") '
+            "(assert (empty? (ns-interns 'vis-lang-interface.extension))))",
         ],
         cwd=ROOT / "babashka",
         check=True,

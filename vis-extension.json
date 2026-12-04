@@ -1,1 +1,21 @@
-{"category":"tools","contract_version":2,"description":"The shared contract for Vis language extensions.","implementations":{"babashka":{"entry":"babashka\/extension.bb","ns":"vis-lang-interface.extension"},"python":{"entry":"extension.py"}},"name":"vis-lang-interface","prompts":{"babashka":"","python":""},"tools":[],"version":"5.2.0"}
+{
+  "contract_version": 2,
+  "name": "vis-lang-interface",
+  "version": "5.2.0",
+  "description": "The shared contract for Vis language extensions.",
+  "category": "tools",
+  "prompts": {
+    "babashka": "",
+    "python": ""
+  },
+  "tools": [],
+  "implementations": {
+    "babashka": {
+      "entry": "babashka/extension.bb",
+      "ns": "vis-lang-interface.extension"
+    },
+    "python": {
+      "entry": "extension.py"
+    }
+  }
+}
