@@ -1,8 +1,5 @@
 """The contract types keep their own counts honest."""
 
-from pathlib import Path
-from runpy import run_path
-
 import pytest
 
 from vis_lang_interface import (
@@ -28,10 +25,8 @@ def test_result_classes_are_frozen_and_annotated():
     assert_frozen_annotated(results)
 
 
-def test_contract_entrypoint_registers_no_tools():
-    entrypoint = Path(__file__).resolve().parents[1] / "extension.py"
-    extension = run_path(str(entrypoint))["extension"]
-    assert not extension.to_declaration()["symbols"]
+def test_contract_entrypoint_registers_no_tools(package_entry):
+    assert package_entry.to_declaration()["tools"] == []
 
 
 def test_lint_result_counts_levels():

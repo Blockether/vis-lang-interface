@@ -200,7 +200,6 @@ def test_a_jail_refusal_does_not_retry(monkeypatch):
 
 
 def test_children_start_through_bash_on_hosts_without_shell(monkeypatch):
-    """Vis 0.8.11 renamed `Shell` to `Bash`. A tool must still start there."""
     calls = []
 
     class Bash:
@@ -218,13 +217,6 @@ def test_children_start_through_bash_on_hosts_without_shell(monkeypatch):
         ("start", "ruff --version", {"is_jailed": True, "wait": 5}),
         ("attach", "ruff-1", {"is_jailed": True}),
     ]
-
-
-def test_children_start_through_shell_on_hosts_before_bash(monkeypatch):
-    """A host before Vis 0.8.11 has only `Shell`."""
-    shell = object()
-    monkeypatch.setattr(process, "vis", SimpleNamespace(Shell=shell))
-    assert process.bash_entity() is shell
 
 
 def _recorded(monkeypatch):

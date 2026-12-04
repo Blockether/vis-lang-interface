@@ -153,11 +153,8 @@ def tool_path(program, hint=""):
 
 
 def bash_entity() -> Any:
-    """The SDK entity that starts jailed children.
-
-    Vis 0.8.11 renamed `Shell` to `Bash`. Older hosts have only `Shell`.
-    """
-    return getattr(vis, "Bash", None) or vis.Shell
+    """The SDK entity that starts jailed children."""
+    return vis.Bash
 
 
 def shell_call(command, **options):

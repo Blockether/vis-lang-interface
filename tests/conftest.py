@@ -1,7 +1,12 @@
 """Standalone tests use an explicit SDK backend."""
 
+import json
+from pathlib import Path
+from runpy import run_path
+
 import pytest
 from blockether import vis
+from blockether.vis._extension_bindings import PackageBindings, current
 
 from vis_lang_interface import process, runtime
 
@@ -23,3 +28,14 @@ def local_sdk(monkeypatch):
     monkeypatch.setattr(runtime, "attach_shell", attach)
     with vis.testing.LocalBackend() as backend, backend.bind(session_id="tests"):
         yield backend
+
+
+@pytest.fixture
+def package_entry():
+    root = Path(__file__).resolve().parents[1]
+    contract = json.loads((root / "vis-extension.json").read_text())
+    token = current.set(PackageBindings(contract))
+    try:
+        return run_path(str(root / "extension.py"))["extension"]
+    finally:
+        current.reset(token)

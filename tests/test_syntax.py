@@ -1,12 +1,10 @@
 """A syntax guard reports and repairs writes that broke parsing."""
 
 import os
-import runpy
 import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any, cast
 
 import pytest
 from blockether.vis import Extension
@@ -217,7 +215,10 @@ def test_a_failing_workspace_lookup_never_breaks_an_operation(parser):
 def _hooks(guard):
     extension = Extension("guard", description="Test syntax hooks.")
     guard.register_hooks(extension)
-    return cast(list[dict[str, Any]], extension.to_declaration()["op_hooks"])
+    declaration, callbacks = extension._declaration()
+    hooks = declaration["hooks"]
+    assert isinstance(hooks, list)
+    return [dict(row, fn=callbacks[row["handler"]]) for row in hooks]
 
 
 def test_the_hooks_cover_py3(guard):
@@ -225,9 +226,10 @@ def test_the_hooks_cover_py3(guard):
     assert hooks == [(["py3"], "before"), (["py3"], "after")]
 
 
-def test_the_interface_registers_no_syntax_tools():
-    module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
-    assert not module["extension"].to_declaration()["symbols"]
+def test_the_interface_registers_no_syntax_tools(package_entry):
+    declaration = package_entry.to_declaration()
+    assert "hooks" not in declaration
+    assert "context" not in declaration
 
 
 def test_hooks_dispatch_only_to_the_parser_for_the_file_suffix(tmp_path):

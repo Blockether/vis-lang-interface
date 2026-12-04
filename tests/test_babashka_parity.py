@@ -74,7 +74,7 @@ def test_package_contract():
     validator.validate(contract)
     assert contract["tools"] == []
     assert all(
-        (ROOT / implementation["entry"]).is_file()
+        (ROOT / implementation.partition("#")[0]).is_file()
         for implementation in contract["implementations"].values()
     )
 
