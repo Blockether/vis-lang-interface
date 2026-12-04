@@ -69,6 +69,16 @@ def test_result_parity():
     bb = shutil.which("bb")
     if not bb:
         pytest.skip("Install Babashka to test both runtimes.")
+    subprocess.run(
+        [
+            bb,
+            "-e",
+            '(assert (= [] (get-in (load-file "extension.bb") [:vis/extension :tools])))',
+        ],
+        cwd=ROOT / "babashka",
+        check=True,
+        timeout=30,
+    )
     fixture = json.loads((ROOT / "tests/fixtures/parity.json").read_text())
     expected = encode_plain(
         {
