@@ -5,6 +5,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from blockether.vis import Extension
@@ -603,18 +604,27 @@ def test_a_slow_call_logs_where_its_time_went(tmp_path, monkeypatch):
     )
 
 
-class BusyParser(Parser):
-    """A parser that keeps the CPU busy for 0.3 s."""
-
-    def __call__(self, sources, root):
-        end = time.thread_time() + 0.3
-        while time.thread_time() < end:
-            pass
-        return super().__call__(sources, root)
-
-
 def test_the_check_line_counts_only_the_check(tmp_path, monkeypatch):
-    # The line timed the check until the next guard call took its report, on that thread.
+    wall = cpu = 0.0
+
+    def thread_cpu():
+        return cpu if threading.current_thread() is not threading.main_thread() else 0.0
+
+    class TimedParser(Parser):
+        def __call__(self, sources, root):
+            nonlocal wall, cpu
+            wall += 0.4
+            cpu += 0.3
+            return super().__call__(sources, root)
+
+    # The report can be taken later and on a different thread.
+    monkeypatch.setattr(
+        syntax,
+        "time",
+        SimpleNamespace(
+            monotonic=time.monotonic, perf_counter=lambda: wall, thread_time=thread_cpu
+        ),
+    )
     logged = []
     monkeypatch.setattr(
         syntax._LOG, "info", lambda line, *args: logged.append(line % args)
@@ -622,7 +632,7 @@ def test_the_check_line_counts_only_the_check(tmp_path, monkeypatch):
     guard = SyntaxGuard(
         "lisp",
         (".lisp",),
-        BusyParser(),
+        TimedParser(),
         workspace_root=lambda: tmp_path,
         state=HostState(),
         background=True,
@@ -634,12 +644,13 @@ def test_the_check_line_counts_only_the_check(tmp_path, monkeypatch):
     job = guard._job
     assert job is not None
     job["thread"].join(10)
-    time.sleep(0.7)
+    assert not job["thread"].is_alive()
+    wall += 0.7
     guard.before_block(block())
     line = next(text for text in logged if "check of 1 files:" in text)
     waits = {
         name: int(value.removesuffix("ms"))
         for name, value in (part.split("=") for part in line.split(": ", 1)[1].split())
     }
-    assert 250 <= waits["total"] < 650, line
-    assert waits["cpu"] >= 250, line
+    assert waits["total"] == 400, line
+    assert waits["cpu"] == 300, line
