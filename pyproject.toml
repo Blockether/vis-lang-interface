@@ -1,6 +1,6 @@
 [project]
 name = "vis-lang-interface"
-version = "5.3.0"
+version = "5.3.1"
 description = "The shared contract for Vis language extensions."
 keywords = ["language-tools", "development"]
 requires-python = ">=3.12"
@@ -12,7 +12,7 @@ source_paths = ["src"]
 
 [tool.ruff]
 # The README aligns its examples for people to read; ruff must not reflow them.
-extend-exclude = ["*.md"]
+extend-exclude = ["*.md", ".vis-engine"]
 
 [tool.ruff.lint]
 # Pinned so a new ruff default set cannot change the verdict of a release.
