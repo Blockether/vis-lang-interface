@@ -451,3 +451,23 @@ def test_another_spawn_error_does_not_move_the_rendezvous(tmp_path, monkeypatch)
     with pytest.raises(RuntimeError, match="boom"):
         runtime.start(["true"], meeting=meeting, shell_id="kept")
     assert meeting.persistent
+
+
+def test_a_stop_waits_until_the_shell_has_ended():
+    events = []
+
+    class Shell:
+        def stop(self):
+            events.append("stop")
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            events.append("wait")
+            return 0
+
+    meeting = runtime.Rendezvous("test").open()
+    live = runtime.Runtime(Shell(), meeting, ["true"], None, kept=True)
+    live.stop()
+    assert events == ["stop", "wait"]

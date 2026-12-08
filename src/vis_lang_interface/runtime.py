@@ -431,6 +431,12 @@ class Runtime:
         except Exception:
             # An exited runtime has no entry left to stop, which is the outcome
             # this method wanted.
+            return
+        # The host may still list the shell for a moment, so a status right
+        # after a stop would find it live.
+        try:
+            _shell_result(self.shell, 5)
+        except Exception:
             pass
 
     def _pump(self):
