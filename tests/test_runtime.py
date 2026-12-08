@@ -369,3 +369,34 @@ def test_an_exited_runtime_is_gone_also_on_a_thread(tmp_path):
         assert _on_a_thread(lambda: live.is_running) is False
     finally:
         live.stop()
+
+
+def test_a_kept_rendezvous_lives_outside_the_turn_scratch(tmp_path, monkeypatch):
+    scratch = tmp_path / "turn"
+    scratch.mkdir()
+    monkeypatch.setenv("VIS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(
+        runtime, "run_directory", lambda name: Path(os.path.join(scratch, name))
+    )
+    meeting = runtime.Rendezvous("test", persistent=True).open()
+    place = Path(meeting.path)
+    assert place.parent == tmp_path / "home" / "lang" / "rendezvous"
+    assert not place.is_relative_to(scratch)
+    assert (place.stat().st_mode & 0o777, place.parent.stat().st_mode & 0o777) == (
+        0o700,
+        0o700,
+    )
+    meeting.close()
+    assert not place.exists()
+
+
+def test_a_kept_start_removes_rendezvous_left_long_ago(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIS_HOME", str(tmp_path))
+    old = runtime.Rendezvous("old", persistent=True)
+    recent = runtime.Rendezvous("recent", persistent=True)
+    gone = time.time() - runtime.KEPT_RENDEZVOUS_TTL_S - 60
+    for fifo in ("requests", "answers"):
+        os.utime(os.path.join(old.path, fifo), (gone, gone))
+    runtime.Rendezvous("new", persistent=True).close()
+    assert not os.path.exists(old.path)
+    assert os.path.exists(recent.requests)

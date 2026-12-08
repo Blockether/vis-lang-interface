@@ -33,6 +33,7 @@ import queue
 import select
 import shlex
 import shutil
+import tempfile
 import threading
 import time
 
@@ -70,6 +71,36 @@ class RuntimeGone(RuntimeError):
     """The runtime stopped, or never started, instead of answering."""
 
 
+KEPT_RENDEZVOUS_TTL_S = 7 * 24 * 3600
+"""A kept rendezvous that nobody used for this long belongs to a runtime that
+ended by itself, so the next kept start removes it."""
+
+
+def kept_directory():
+    """The private directory for the rendezvous of kept runtimes.
+
+    A kept runtime outlives the turn and the worker that started it, so its
+    rendezvous cannot live in their scratch (`VIS_SESSION_TMPDIR`), which goes
+    with them. In a package worker `VIS_HOME` is the package's writable state.
+    Rendezvous left by runtimes that ended long ago are removed here.
+    """
+    home = os.environ.get("VIS_HOME") or os.path.expanduser("~/.vis")
+    parent = os.path.join(home, "lang", "rendezvous")
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    cutoff = time.time() - KEPT_RENDEZVOUS_TTL_S
+    for entry in os.scandir(parent):
+        try:
+            used = max(
+                os.stat(os.path.join(entry.path, fifo)).st_mtime
+                for fifo in ("requests", "answers")
+            )
+        except (OSError, ValueError):
+            used = entry.stat().st_mtime
+        if used < cutoff:
+            shutil.rmtree(entry.path, ignore_errors=True)
+    return parent
+
+
 class Rendezvous:
     """The private FIFO pair a runtime reads its requests and writes its answers on.
 
@@ -80,7 +111,7 @@ class Rendezvous:
     never races a reader that is stuck in the middle of a line.
     """
 
-    def __init__(self, name="runtime", path=None):
+    def __init__(self, name="runtime", path=None, *, persistent=False):
         if path:
             # The rendezvous of a kept runtime that an earlier process opened.
             self.path = str(path)
@@ -90,7 +121,10 @@ class Rendezvous:
                 if not os.path.exists(fifo):
                     raise FileNotFoundError(errno.ENOENT, "No rendezvous FIFO.", fifo)
         else:
-            self.path = str(run_directory(name))
+            if persistent:
+                self.path = tempfile.mkdtemp(prefix=f"{name}-", dir=kept_directory())
+            else:
+                self.path = str(run_directory(name))
             self.requests = os.path.join(self.path, "requests")
             self.answers = os.path.join(self.path, "answers")
             os.mkfifo(self.requests, 0o600)
@@ -102,7 +136,11 @@ class Rendezvous:
     def open(self):
         """Hold both ends, so the child's own open of either never waits."""
         self._to_runtime = os.open(self.requests, os.O_RDWR)
-        self._from_runtime = os.open(self.answers, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            self._from_runtime = os.open(self.answers, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            self.detach()
+            raise
         return self
 
     def write(self, line):
@@ -495,7 +533,7 @@ def start(
             if meeting is not None:
                 meeting.close()
             return found
-    meeting = meeting or Rendezvous(name).open()
+    meeting = meeting or Rendezvous(name, persistent=bool(shell_id)).open()
     try:
         if os.sep not in argv[0]:
             tool_path(argv[0])
