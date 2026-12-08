@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -400,3 +401,53 @@ def test_a_kept_start_removes_rendezvous_left_long_ago(tmp_path, monkeypatch):
     runtime.Rendezvous("new", persistent=True).close()
     assert not os.path.exists(old.path)
     assert os.path.exists(recent.requests)
+
+
+def test_a_refused_kept_rendezvous_falls_back_to_the_scratch(tmp_path, monkeypatch):
+    # Regression: Vis 1.1.0 grants an extension shell no path in the extension's
+    # state, so a kept start there failed with HTTP 403.
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("VIS_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(
+        runtime,
+        "run_directory",
+        lambda name: Path(tempfile.mkdtemp(prefix=f"{name}-", dir=scratch)),
+    )
+    meeting = runtime.Rendezvous("test", persistent=True).open()
+    meeting.place("driver.txt", "kept")
+    os.mkfifo(os.path.join(meeting.path, "interrupt"))
+    kept = meeting.path
+    calls = []
+
+    class Refused(PermissionError):
+        status = 403
+
+    def spawn(line, *, read_write, env, **options):
+        calls.append(read_write[0])
+        if read_write[0].startswith(str(tmp_path / "state")):
+            raise Refused("Gateway HTTP 403 (permission-denied)")
+        assert env["VIS_LANG_RENDEZVOUS"] == read_write[0]
+        assert read_write[0] in line
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(runtime, "spawn", spawn)
+    with pytest.raises(RuntimeError, match="stop here"):
+        runtime.start(["true"], meeting=meeting, shell_id="kept")
+    assert calls[0] == kept
+    assert Path(calls[1]).parent == scratch
+    assert not os.path.exists(kept)
+    assert not meeting.persistent
+
+
+def test_another_spawn_error_does_not_move_the_rendezvous(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIS_HOME", str(tmp_path))
+    meeting = runtime.Rendezvous("test", persistent=True).open()
+
+    def spawn(line, **options):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(runtime, "spawn", spawn)
+    with pytest.raises(RuntimeError, match="boom"):
+        runtime.start(["true"], meeting=meeting, shell_id="kept")
+    assert meeting.persistent

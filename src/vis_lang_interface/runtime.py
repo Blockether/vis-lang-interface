@@ -33,6 +33,7 @@ import queue
 import select
 import shlex
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -129,6 +130,8 @@ class Rendezvous:
             self.answers = os.path.join(self.path, "answers")
             os.mkfifo(self.requests, 0o600)
             os.mkfifo(self.answers, 0o600)
+        self.name = name
+        self.persistent = bool(persistent) and not path
         self.closing = threading.Event()
         self._to_runtime = None
         self._from_runtime = None
@@ -210,6 +213,30 @@ class Rendezvous:
         """Stop reading, drop both ends and remove the directory holding them."""
         self.detach()
         shutil.rmtree(self.path, ignore_errors=True)
+
+    def relocate(self):
+        """Move to a new private directory in the run scratch, with the same files.
+
+        A gateway that does not grant a kept rendezvous to the runtime's shell
+        refuses the start. The runtime then runs as before this directory
+        existed: it lasts as long as the scratch.
+        """
+        old = self.path
+        self.detach()
+        self.closing = threading.Event()
+        new = str(run_directory(self.name))
+        for entry in os.scandir(old):
+            target = os.path.join(new, entry.name)
+            if stat.S_ISFIFO(entry.stat(follow_symlinks=False).st_mode):
+                os.mkfifo(target, 0o600)
+            else:
+                shutil.copy2(entry.path, target)
+        shutil.rmtree(old, ignore_errors=True)
+        self.path = new
+        self.requests = os.path.join(new, "requests")
+        self.answers = os.path.join(new, "answers")
+        self.persistent = False
+        return self.open()
 
 
 class Runtime:
@@ -534,16 +561,15 @@ def start(
                 meeting.close()
             return found
     meeting = meeting or Rendezvous(name, persistent=bool(shell_id)).open()
-    try:
-        if os.sep not in argv[0]:
-            tool_path(argv[0])
+
+    def launch():
         requests = shlex.quote(meeting.requests)
         answers = shlex.quote(meeting.answers)
         # A kept runtime holds both FIFOs open itself (descriptors 3 and 4). It
         # never reads EOF or writes to a closed pipe when this process goes.
         held = f" 3<>{requests} 4<>{answers}" if shell_id else ""
         line = f"exec {shlex.join(argv)}{held} <{requests} >{answers}"
-        handle = spawn(
+        return spawn(
             line,
             cwd=cwd,
             env={
@@ -554,10 +580,26 @@ def start(
             read_write=[meeting.path, *read_write],
             shell_id=shell_id,
         )
+
+    try:
+        if os.sep not in argv[0]:
+            tool_path(argv[0])
+        try:
+            handle = launch()
+        except Exception as ex:
+            if not (meeting.persistent and _refused(ex)):
+                raise
+            meeting.relocate()
+            handle = launch()
         return Runtime(handle, meeting, argv, cwd, kept=bool(shell_id))
     except BaseException:
         meeting.close()
         raise
+
+
+def _refused(error):
+    """Whether the host refused a shell its read-write paths (HTTP 403)."""
+    return isinstance(error, PermissionError) or getattr(error, "status", None) == 403
 
 
 def _kept_rendezvous(line, argv):
