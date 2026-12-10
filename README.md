@@ -57,7 +57,7 @@ and [vis-lang-python](https://github.com/Blockether/vis-lang-python).
 ## Development
 
 ```bash
-vis-agent python --shared -m pytest tests -q
+python -m pytest tests -q
 (cd babashka && bb test)
 ```
 

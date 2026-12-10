@@ -15,4 +15,4 @@ Shared Python contract for language extensions; Vis has no language contract.
 ## Commands
 
 - Format and lint -> ruff.
-- Test from the repo root -> `vis-agent python -m pytest tests -q`.
+- Test from the repo root -> `python -m pytest tests -q`.
